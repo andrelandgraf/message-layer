@@ -14,6 +14,9 @@ dist
 coverage
 *.log
 
+# Fallow static analysis cache.
+.fallow/
+
 # Local database / cache files.
 .pglite
 .data/

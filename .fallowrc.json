@@ -1,0 +1,10 @@
+{
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  "ignorePatterns": [
+    "dist/**",
+    "clients/nextjs/.next/**",
+    "clients/nextjs/node_modules/**",
+    "agents/**/node_modules/**",
+    "references/**"
+  ]
+}

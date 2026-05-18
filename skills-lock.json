@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "skills": {
+    "fallow": {
+      "source": "fallow-rs/fallow-skills",
+      "sourceType": "github",
+      "skillPath": "fallow/skills/fallow/SKILL.md",
+      "computedHash": "5565a7567ee128e937a306714800c205eeeebbd84cbe7c4cb59e1da4afeac721"
+    }
+  }
+}
