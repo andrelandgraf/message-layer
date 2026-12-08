@@ -196,7 +196,7 @@ describe("Effect v4 migration regressions and security fixes", () => {
     }
   });
 
-  test("concurrent chunk appends on durable-streams and durable-streams-storage produce contiguous offsets", async () => {
+  test("concurrent chunk appends on durable-streams and durable-streams-storage produce contiguous offsets (PGlite contiguity; Postgres pool race is in postgres-neon.test.ts)", async () => {
     const server = await startServer({
       port: 0,
       config: {
@@ -514,6 +514,116 @@ describe("Effect v4 migration regressions and security fixes", () => {
     } finally {
       await app.dispose();
       await service.dispose();
+      await realDb.close?.();
+    }
+  });
+
+  test("client disconnect mid-write does not drop post-commit domain events", async () => {
+    const realDb = await createPgliteDatabase("memory://");
+    let delayNextCommit = false;
+    let resolveCommitReached!: () => void;
+    const commitReached = new Promise<void>((resolve) => {
+      resolveCommitReached = resolve;
+    });
+    let releaseCommit!: () => void;
+    const commitReleased = new Promise<void>((resolve) => {
+      releaseCommit = resolve;
+    });
+
+    const delayedDb: SqlDatabase = {
+      adapter: realDb.adapter,
+      query: (sql, params) => realDb.query(sql, params),
+      tx: (fn) => realDb.tx(fn),
+      acquireTxClient: async () => {
+        const acquired = await realDb.acquireTxClient!();
+        return {
+          client: {
+            query: async <T extends Record<string, unknown>>(
+              sql: string,
+              params?: Array<string | number | null>,
+            ) => {
+              if (delayNextCommit && sql === "COMMIT") {
+                delayNextCommit = false;
+                resolveCommitReached();
+                await commitReleased;
+              }
+              return acquired.client.query<T>(sql, params);
+            },
+          },
+          release: acquired.release,
+        };
+      },
+      close: () => realDb.close?.() ?? Promise.resolve(),
+    };
+
+    const server = await startServer({
+      port: 0,
+      db: delayedDb,
+      config: {
+        port: 0,
+        storage: { adapter: "pglite", path: "memory://" },
+        artifacts: { kind: "memory", maxBytes: 1024 * 1024 },
+        plugins: [],
+        auth: { provider: "none" },
+      },
+    });
+
+    try {
+      const orgId = await server.service.createOrg("disconnect-event-org");
+      const actorId = await server.service.createActor(orgId, "human", "Poster");
+      const principal: Principal = {
+        actorId,
+        orgId,
+        scopes: ["channel:create", "message:append"],
+        provider: "test",
+      };
+      const channelId = await server.service.createChannel(principal, "events");
+
+      const published: string[] = [];
+      server.bus.subscribe((event) => {
+        published.push(event.type);
+      });
+
+      delayNextCommit = true;
+      const body = JSON.stringify({
+        streamId: channelId,
+        streamType: "channel",
+        parts: [{ type: "text", payload: { text: "must publish even on disconnect" } }],
+        idempotencyKey: "disconnect-publish-1",
+      });
+
+      const req = httpRequest({
+        host: "127.0.0.1",
+        port: server.port,
+        path: "/v1/messages",
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "content-length": String(Buffer.byteLength(body)),
+          "x-principal": JSON.stringify(principal),
+        },
+      });
+      req.on("error", () => undefined);
+      req.end(body);
+
+      await commitReached;
+      // Client disconnects while COMMIT is in flight, before bus.publish runs.
+      req.destroy();
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      releaseCommit();
+
+      const deadline = Date.now() + 2000;
+      while (!published.includes("message.appended") && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+
+      const messages = await server.service.listMessages(principal, channelId, {
+        streamType: "channel",
+      });
+      expect(messages).toHaveLength(1);
+      expect(published).toContain("message.appended");
+    } finally {
+      await server.close();
       await realDb.close?.();
     }
   });

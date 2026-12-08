@@ -1,5 +1,5 @@
 import type { IncomingMessage } from "node:http";
-import { Effect, Layer, Predicate, Result, Schema } from "effect";
+import { Effect, Layer, Match, Predicate, Result, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { TransportError } from "../core/errors.js";
 import type { MessageLayer } from "../core/facade.js";
@@ -167,8 +167,18 @@ export class MessageLayerHttpApp {
             entry.method,
             entry.path,
             entry.handler.pipe(
+              Effect.tapError((error) =>
+                Match.value(error).pipe(
+                  Match.tag("DatabaseError", (err) => Effect.logError("HTTP route failed", err)),
+                  Match.tag("StorageError", (err) => Effect.logError("HTTP route failed", err)),
+                  Match.tag("TransportError", (err) => Effect.logError("HTTP route failed", err)),
+                  Match.orElse(() => Effect.void),
+                ),
+              ),
               Effect.catch((error) => mapHttpRouteError(error).pipe(Effect.succeed)),
+              Effect.tapDefect((defect) => Effect.logError("Unhandled HTTP route defect", defect)),
             ),
+            { uninterruptible: true },
           ),
         { concurrency: 1 },
       ),
@@ -189,7 +199,7 @@ export class MessageLayerHttpApp {
       const disposeFn = this.compiledDispose;
       this.compiledDispose = null;
       this.compiledHandler = null;
-      void disposeFn().catch(() => undefined);
+      void disposeFn().catch(console.error);
     }
   }
 

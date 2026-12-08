@@ -48,7 +48,7 @@ const SEARCH_ENTITY_VALUES = ["actor", "channel", "thread", "message", "memory"]
 const SearchEntityTypeSchema = Schema.Literals(SEARCH_ENTITY_VALUES);
 
 const SearchQuerySchema = Schema.Struct({
-  q: Schema.Trim.check(Schema.isMinLength(1)),
+  q: Schema.Trim.check(Schema.isMinLength(1, { message: "q is required" })),
   entityTypes: Schema.optional(Schema.Array(SearchEntityTypeSchema)),
   streamId: Schema.optional(Schema.String),
   actorType: Schema.optional(Schema.Literals(["human", "agent", "app"])),
@@ -56,7 +56,7 @@ const SearchQuerySchema = Schema.Struct({
 });
 
 const SuggestQuerySchema = Schema.Struct({
-  q: Schema.Trim.check(Schema.isMinLength(1)),
+  q: Schema.Trim.check(Schema.isMinLength(1, { message: "q is required" })),
   limit: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(20))),
 });
 
@@ -693,12 +693,8 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
 
         let parsed: typeof SearchQuerySchema.Type;
         try {
-          const rawQ = c.req.query("q") ?? "";
-          if (rawQ.trim().length === 0) {
-            throw new ValidationError("q is required");
-          }
           const decoded = Schema.decodeUnknownResult(SearchQuerySchema)({
-            q: rawQ,
+            q: c.req.query("q") ?? "",
             entityTypes: parseCsv(c.req.query("entityTypes"))?.filter(
               (v): v is SearchEntityType => SEARCH_ENTITY_VALUES.includes(v as SearchEntityType),
             ),
@@ -712,7 +708,7 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
           if (Result.isFailure(decoded)) {
-            throw new ValidationError(String(decoded.failure));
+            throw new ValidationError(decoded.failure.message);
           }
           parsed = decoded.success;
         } catch (error) {
@@ -763,16 +759,12 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
 
         let parsed: typeof SuggestQuerySchema.Type;
         try {
-          const rawQ = c.req.query("q") ?? "";
-          if (rawQ.trim().length === 0) {
-            throw new ValidationError("q is required");
-          }
           const decoded = Schema.decodeUnknownResult(SuggestQuerySchema)({
-            q: rawQ,
+            q: c.req.query("q") ?? "",
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
           if (Result.isFailure(decoded)) {
-            throw new ValidationError(String(decoded.failure));
+            throw new ValidationError(decoded.failure.message);
           }
           parsed = decoded.success;
         } catch (error) {

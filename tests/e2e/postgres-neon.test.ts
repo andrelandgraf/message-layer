@@ -1,7 +1,10 @@
 import { describe, expect, test } from "vitest";
-import { connect } from "../../src/db.js";
+import { connect, createPostgresDatabase } from "../../src/db.js";
 import { InProcessEventBus } from "../../src/event-bus.js";
 import { createApp } from "../../src/http.js";
+import { durableStreamsPlugin } from "../../src/plugins/durable-streams.js";
+import { durableStreamsStoragePlugin } from "../../src/plugins/durable-streams-storage.js";
+import { startServer } from "../../src/server-runtime.js";
 import { MessageLayer } from "../../src/service.js";
 import { HttpClient, appFetcher } from "../helpers/http-client.js";
 import type { Principal } from "../../src/types.js";
@@ -122,6 +125,68 @@ describeIfNeon("Postgres adapter / neon.new", () => {
       expect(listed.status).toBe(200);
       expect(listed.body.messages.map((m) => m.streamSeq)).toEqual([1]);
     } finally {
+      await db.close?.();
+    }
+  }, 30_000);
+
+  test("10-way concurrent durable-streams and durable-streams-storage appends serialize via FOR UPDATE on Postgres pool", async () => {
+    const db = await createPostgresDatabase(DATABASE_URL!);
+    const server = await startServer({
+      port: 0,
+      db,
+      config: {
+        port: 0,
+        storage: { adapter: "postgres", path: DATABASE_URL! },
+        artifacts: { kind: "memory", maxBytes: 1024 * 1024 },
+        plugins: [durableStreamsPlugin(), durableStreamsStoragePlugin()],
+        auth: { provider: "none" },
+      },
+    });
+    try {
+      const orgId = await server.service.createOrg(`pg-race-${Date.now()}`);
+      const actorId = await server.service.createActor(orgId, "agent", "PG-Streamer");
+      const principal: Principal = {
+        actorId,
+        orgId,
+        scopes: ["channel:create", "message:append", "stream:write", "stream:read"],
+        provider: "test",
+      };
+      const channelId = await server.service.createChannel(principal, "pg-stream");
+
+      for (const prefix of ["/v1/durable-streams", "/v1/durable-streams-storage"]) {
+        const created = await fetch(`${server.address}${prefix}`, {
+          method: "POST",
+          headers: {
+            "content-type": "application/json",
+            "x-principal": JSON.stringify(principal),
+          },
+          body: JSON.stringify({ targetStreamId: channelId, targetStreamType: "channel" }),
+        });
+        expect(created.status).toBe(200);
+        const { durableStreamId } = (await created.json()) as { durableStreamId: string };
+
+        const responses = await Promise.all(
+          Array.from({ length: 10 }, (_, idx) =>
+            fetch(`${server.address}${prefix}/${durableStreamId}/chunks`, {
+              method: "POST",
+              headers: {
+                "content-type": "application/json",
+                "x-principal": JSON.stringify(principal),
+              },
+              body: JSON.stringify({ chunks: [{ text: `pg-chunk-${idx}` }] }),
+            }),
+          ),
+        );
+        expect(responses.every((res) => res.status === 200)).toBe(true);
+        const offsets = (
+          await Promise.all(responses.map((r) => r.json() as Promise<{ offset: number }>))
+        )
+          .map((r) => r.offset)
+          .sort((a, b) => a - b);
+        expect(offsets).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+      }
+    } finally {
+      await server.close();
       await db.close?.();
     }
   }, 30_000);

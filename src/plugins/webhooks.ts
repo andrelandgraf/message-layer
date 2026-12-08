@@ -64,7 +64,7 @@ const BoolQuerySchema = Schema.optional(Schema.Literals(["true", "false"]));
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    throw new ValidationError(String(result.failure));
+    throw new ValidationError(result.failure.message);
   }
   return result.success;
 }
@@ -464,7 +464,6 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
             responseBody = await response.text();
             success = response.ok;
           } else {
-            // Connect directly to the validated IPs with a custom lookup and reject 3xx responses.
             const resolved = await resolveSafeWebhookEndpoint(sub.endpoint, endpointCheckOptions);
             const response = await dispatchPinnedWebhookRequest(resolved, headers, body, timeoutMs);
             statusCode = response.statusCode;

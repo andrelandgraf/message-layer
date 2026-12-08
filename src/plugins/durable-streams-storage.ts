@@ -115,7 +115,7 @@ const CloseBodySchema = Schema.Struct({
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    throw new ValidationError(String(result.failure));
+    throw new ValidationError(result.failure.message);
   }
   return result.success;
 }
