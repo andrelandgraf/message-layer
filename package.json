@@ -34,6 +34,10 @@
       "import": "./dist/plugins/durable-streams-storage.js",
       "types": "./dist/plugins/durable-streams-storage.d.ts"
     },
+    "./plugins/neon-durable-streams": {
+      "import": "./dist/plugins/neon-durable-streams.js",
+      "types": "./dist/plugins/neon-durable-streams.d.ts"
+    },
     "./plugins/event-logger": {
       "import": "./dist/plugins/event-logger.js",
       "types": "./dist/plugins/event-logger.d.ts"
@@ -73,6 +77,10 @@
     "./storage/s3": {
       "import": "./dist/storage/s3.js",
       "types": "./dist/storage/s3.d.ts"
+    },
+    "./transports/neon-durable-streams": {
+      "import": "./dist/transports/neon-durable-streams.js",
+      "types": "./dist/transports/neon-durable-streams.d.ts"
     }
   },
   "files": [
@@ -112,6 +120,7 @@
     "@aws-sdk/client-s3": "^3.1030.0",
     "@effect/platform-node": "4.2.0",
     "@electric-sql/pglite": "0.3.11",
+    "@neon/durable-streams": "0.0.2",
     "effect": "4.2.0",
     "pg": "^8.20.0",
     "ws": "8.18.3"

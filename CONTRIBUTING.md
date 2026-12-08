@@ -11,6 +11,8 @@ No Docker is required for the default local suite. Tests run against a real PGli
 
 ```bash
 pnpm install
+pnpm run build
+pnpm --dir examples/neon-baas install
 ```
 
 ## Development commands

@@ -12,6 +12,7 @@ import { durableStreamsPlugin } from "./plugins/durable-streams.js";
 import { eventLoggerPlugin } from "./plugins/event-logger.js";
 import { healthMetaPlugin } from "./plugins/health-meta.js";
 import { memoryPlugin } from "./plugins/memory.js";
+import { neonDurableStreamsPlugin } from "./plugins/neon-durable-streams.js";
 import { principalTokenAuthPlugin } from "./plugins/principal-token-auth.js";
 import { requestLoggingPlugin } from "./plugins/request-logging.js";
 import { searchPlugin } from "./plugins/search.js";
@@ -73,6 +74,17 @@ const ApiKeyOptionsSchema = Schema.Struct({
 
 const WebSocketOptionsSchema = Schema.Struct({
   path: Schema.optional(Schema.String),
+});
+
+const NeonDurableStreamsOptionsSchema = Schema.Struct({
+  connectionString: Schema.optional(Schema.String),
+  schema: Schema.optional(Schema.String),
+  environmentId: Schema.optional(Schema.String),
+  basePath: Schema.optional(Schema.String),
+  publicBaseUrl: Schema.optional(Schema.String),
+  allowedOrigins: Schema.Array(Schema.String).pipe(Schema.optional),
+  maxLiveSessionMs: Schema.optional(Schema.Finite),
+  autoMigrate: Schema.optional(Schema.Boolean),
 });
 
 const EventLoggerOptionsSchema = Schema.Struct({
@@ -167,6 +179,10 @@ export const builtInPluginFactories = {
   webhooks: (options?: JsonObject) => webhookPlugin(options),
   "durable-streams": (options?: JsonObject) => durableStreamsPlugin(options),
   "durable-streams-storage": (options?: JsonObject) => durableStreamsStoragePlugin(options),
+  "neon-durable-streams": (options?: JsonObject) =>
+    neonDurableStreamsPlugin(
+      decodeOptional("neon-durable-streams", NeonDurableStreamsOptionsSchema, options),
+    ),
   websocket: (options?: JsonObject) =>
     websocketPlugin(decodeOptional("websocket", WebSocketOptionsSchema, options)),
   "telegram-bridge": (options?: JsonObject) => telegramBridgePlugin(options),

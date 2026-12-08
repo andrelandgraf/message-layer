@@ -385,7 +385,6 @@ Append-only named streams with optional TTL, consumer checkpoints, and tail-read
 - Adds `POST /v1/durable-streams/:id/commit` — commit checkpoint
 - Adds `POST /v1/durable-streams/:id/close` — close stream
 
-#### `durable-streams-storage`
 #### `genui` — Generative UI message parts
 
 Agents post `ui` message parts containing a [json-render](https://github.com/vercel-labs/json-render) spec. The spec describes a UI tree (components + props + children); the Next.js client renders it using a curated registry of shadcn-style components.
@@ -416,6 +415,7 @@ Agents post `ui` message parts containing a [json-render](https://github.com/ver
 
 **Demo** — visit `http://localhost:3001/genui-demo` (no auth required) to see every component live.
 
+#### `durable-streams-storage`
 
 Storage-backed variant of `durable-streams`. Chunk data is written to the blob `StorageAdapter` (memory / local-fs / **S3**) rather than SQL rows, keeping the DB lean for large payloads (streaming LLM output, log tails, binary frames, etc.).
 
@@ -440,6 +440,13 @@ await startServer({
   plugins: [durableStreamsStoragePlugin()],
 });
 ```
+
+#### `neon-durable-streams`
+Transport adapter and server plugin backed by [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) (Neon's embeddable Durable Streams protocol server on Lakebase Postgres, Neon Object Storage, and Neon Realtime). Provides a best-effort, post-commit per-process mirror of `message-layer` stream `DomainEvent`s into `/v1/stream/streams/<streamId>` (core SQL event replay remains canonical) and enforces `message-layer` stream privacy (`assertCanReadStream`) on reads with bounded live sessions.
+
+- Import transport, `migrateNeonDurableStreams`, and Effect read client from `message-layer/transports/neon-durable-streams`
+- Import server plugin from `message-layer/plugins/neon-durable-streams` (or register `"neon-durable-streams"` in `plugins`; `autoMigrate` defaults to `false` so migrations run explicitly at deploy time, and `plugin.getTransport()?.maintain()` exposes scheduled maintenance)
+- Mounts `GET /v1/stream/streams/<streamId>?offset=-1` and `GET /v1/stream/_health`; live reads (`live=long-poll|sse`) require programmatic `neonDurableStreamsPlugin({ live: { notifier } })`
 
 ---
 
@@ -545,6 +552,7 @@ Subscriptions replay events with `streamSeq > fromSeq` from the DB first, then p
 - `src/agent-kernel/` — embeds the Pi coding agent in-process and routes every tool call through a permission gate: missing `tool:execute:<toolName>` → permission request → resolved by a human over HTTP → agent resumes. Import from `message-layer/agent-kernel`.
 - `clients/terminal/` — interactive REPL on top of the kernel.
 - `clients/nextjs/` — full web client with Better Auth, invites, attachments, and an approval inbox.
+- `examples/neon-baas/` — complete Neon BaaS deployment running `message-layer` on Lakebase Postgres, Neon Functions, Neon Object Storage, Neon Realtime, Neon Durable Streams, and Neon Auth (JWKS).
 
 ---
 
