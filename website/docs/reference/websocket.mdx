@@ -35,9 +35,9 @@ Every frame is a UTF-8 JSON object:
 | --- | --- | --- |
 | `welcome` | `{ "type": "welcome", "actorId": "...", "orgId": "..." }` | Immediately after a valid upgrade |
 | `subscribed` | `{ "type": "subscribed", "streamId": "...", "lastSeq": 42 }` | After durable replay completes and live forwarding is active |
-| `event` | `{ "type": "event", "event": { "type", "payload", "streamSeq", "createdAt" } }` | For each replayed or live stream event |
+| `event` | `{ "type": "event", "event": { "orgId", "streamId", "type", "payload", "streamSeq", "createdAt" } }` | For each replayed or live stream event |
 | `pong` | `{ "type": "pong" }` | In response to `ping` |
-| `error` | `{ "type": "error", "error": "...", "code"?: "PERMISSION_DENIED" \| "VALIDATION" \| "NOT_FOUND" }` | On malformed frames or private stream access denials |
+| `error` | `{ "type": "error", "error": "...", "code"?: "PERMISSION_DENIED" \| "NOT_FOUND" }` | On malformed frames or private stream access denials |
 
 ## Delivery semantics
 

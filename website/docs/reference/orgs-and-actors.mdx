@@ -78,7 +78,7 @@ Lists all actors in the principal's organization.
 
 ## `GET /v1/actors/:actorId/grants`
 
-Lists all active grants held by `:actorId` within the principal's organization.
+Lists all active grants held by `:actorId` within the principal's organization. Requires `grant:create` (even when listing the caller's own grants).
 
 **Response `200`**
 

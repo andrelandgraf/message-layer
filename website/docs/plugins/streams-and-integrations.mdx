@@ -13,6 +13,7 @@ Provides append-only, resumable chunk streams in SQL for progressive agent outpu
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/v1/durable-streams` | Create a stream (`{ targetStreamId?, targetStreamType?, contentType?, metadata? }`) |
+| `GET` | `/v1/durable-streams/:streamId/head` | Return stream metadata and current chunk offset |
 | `POST` | `/v1/durable-streams/:streamId/chunks` | Append ordered text chunks (`{ chunks: [{ text }] }`) |
 | `GET` | `/v1/durable-streams/:streamId/read` | Read chunks (`?offset=0&limit=200&live=false&timeoutMs=...`) |
 | `GET` | `/v1/durable-streams/:streamId/tail` | Server-Sent Events (`text/event-stream`) emitting `ready`, `chunks`, `eof` and `error` |

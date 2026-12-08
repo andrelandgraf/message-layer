@@ -27,21 +27,21 @@ A principal is authorized for a capability if either of two conditions holds:
 
 | Capability | Resource type | Effect |
 | --- | --- | --- |
-| `org:admin` | `org` | Delete an organization |
+| `org:admin` | `org` (scope only) | Delete an organization |
 | `channel:create` | `org` | Create a channel |
-| `channel:admin` | `channel` | Manage channel members or delete a channel |
+| `channel:admin` | `channel` | Manage channel members, delete a channel or delete a channel-scoped command |
 | `thread:create` | `channel` | Create a thread inside a channel |
 | `message:append` | `channel` \| `thread` | Append a message to a stream |
 | `message:redact` | `channel` \| `thread` | Redact another actor's message |
 | `command:invoke` | `channel` \| `thread` | Append a `command` message part |
-| `command:register` | `org` \| `channel` | Approve a pending slash command registration |
+| `command:register` | `org` \| `channel` (request action) | Action on the pending permission request opened by `POST /v1/commands` (approved by an admin with `grant:create`) |
 | `artifact:register` | `channel` \| `thread` | Upload an artifact (`message:append` also suffices) |
 | `artifact:admin` | `channel` \| `thread` | Soft-delete another actor's artifact |
-| `grant:create` | `org` | Issue or revoke grants, inspect other actors' grants and resolve permission requests |
-| `audit:read` | `org` | Export audit rows and run hash-chain verification |
+| `grant:create` | `org` | Issue or revoke grants, list any actor's grants and resolve permission requests |
+| `audit:read` | `org` (scope only) | Export audit rows and run hash-chain verification |
 | `memory:promote` | `org` | Promote a derived memory unit org-wide (`memory` plugin) |
 | `webhook:subscribe` | `org` | Register webhook subscriptions (`webhooks` plugin) |
-| `webhook:read` | `org` | List webhook subscriptions (`webhooks` plugin) |
+| `webhook:read` | `org` | List all org webhook subscriptions (`webhooks` plugin) |
 | `bridge:telegram:manage` | `org` | Manage Telegram bridge setups for any human actor (`telegram-bridge` plugin) |
 
 Custom runtimes can define their own capability names on top of the same grant table. For example, `AgentKernel` checks `tool:execute:<toolName>` before letting the Pi coding agent invoke a tool.

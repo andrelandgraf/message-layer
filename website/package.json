@@ -7,8 +7,8 @@
     "build": "blume build",
     "doctor": "blume doctor",
     "validate": "blume validate --strict",
-    "audit": "blume audit --strict",
-    "check": "blume doctor && blume validate --strict && blume build && blume audit --strict --skip site_not_set"
+    "audit": "blume audit --strict --skip site_not_set",
+    "check": "pnpm run doctor && pnpm run validate && pnpm run build && pnpm run audit"
   },
   "dependencies": {
     "blume": "^2.2.7"

@@ -7,10 +7,12 @@ Every state transition in `message-layer` writes its domain record, appends a `D
 
 ## Domain events
 
-Each event has four top-level fields:
+Each event has six top-level fields:
 
 ```json
 {
+  "orgId": "org_01",
+  "streamId": "chn_01",
   "type": "message.appended",
   "payload": { "messageId": "msg_01", "actorId": "act_01" },
   "streamSeq": 42,
@@ -18,32 +20,32 @@ Each event has four top-level fields:
 }
 ```
 
-Stream-scoped events carry a non-null `streamSeq`. Org-scoped events carry `streamSeq: null`.
+Only `message.appended`, `mention.recorded` and `command.invoked` carry a non-null `streamSeq`. Other stream-attached events (such as `channel.created`, `thread.created`, `message.redacted`, `cursor.updated` and `artifact.*`) carry a `streamId` with `streamSeq: null`: they arrive live over WebSocket but are skipped by `fromSeq` SQL replay. Org-scoped events carry `streamId: null` and `streamSeq: null`.
 
-| Event type | Scope | Trigger |
-| --- | --- | --- |
-| `org.created` | `org` | Organization created |
-| `channel.created` | `stream` | Channel created |
-| `thread.created` | `stream` | Thread created |
-| `message.appended` | `stream` | Message appended to a channel or thread |
-| `message.redacted` | `stream` | Message redacted |
-| `mention.recorded` | `stream` | `mention` part targeted an actor in the same org |
-| `command.invoked` | `stream` | `command` part appended (includes `commandId` and `ownerActorId` when registered) |
-| `command.registration_requested` | `org` | Slash command registration opened (`command:register` request) |
-| `command.registered` | `org` | Admin approved a slash command registration |
-| `command.deleted` | `org` | Command owner or admin disabled a command |
-| `membership.updated` | `org` | Org or channel membership added or removed |
-| `cursor.updated` | `stream` | Actor updated its stream cursor |
-| `grant.created` | `org` | Capability grant created |
-| `grant.revoked` | `org` | Grant revoked manually, in bulk (`bulk: true`) or automatically (`autoRevoked: true`) |
-| `permission_request.created` | `org` | Permission request opened |
-| `permission_request.resolved` | `org` | Permission request approved or denied |
-| `privacy_policy.updated` | `org` | Org privacy policy changed |
-| `artifact.registered` | `stream` | Binary artifact registered on a stream |
-| `artifact.deleted` | `stream` | Artifact soft-deleted |
-| `memory.promoted` | `org` | Derived memory unit promoted org-wide |
-| `audit.logged` | `org` | Audit record logged |
-| `client.registered` | `org` | Client endpoint registered |
+| Event type | Scope | `streamSeq` | Trigger |
+| --- | --- | --- | --- |
+| `org.created` | `org` | `null` | Organization created |
+| `channel.created` | `stream` | `null` | Channel created |
+| `thread.created` | `stream` | `null` | Thread created |
+| `message.appended` | `stream` | integer | Message appended to a channel or thread |
+| `message.redacted` | `stream` | `null` | Message redacted |
+| `mention.recorded` | `stream` | integer | `mention` part targeted an actor in the same org |
+| `command.invoked` | `stream` | integer | `command` part appended (includes `commandId` and `ownerActorId` when registered) |
+| `command.registration_requested` | `org` | `null` | Slash command registration opened (`command:register` request) |
+| `command.registered` | `org` | `null` | Admin approved a slash command registration |
+| `command.deleted` | `org` | `null` | Command owner or admin disabled a command |
+| `membership.updated` | `org` / `stream` | `null` | Org or channel membership added or removed |
+| `cursor.updated` | `stream` | `null` | Actor updated its stream cursor |
+| `grant.created` | `org` | `null` | Capability grant created |
+| `grant.revoked` | `org` | `null` | Grant revoked manually, in bulk (`bulk: true`) or automatically (`autoRevoked: true`) |
+| `permission_request.created` | `org` | `null` | Permission request opened |
+| `permission_request.resolved` | `org` | `null` | Permission request approved or denied |
+| `privacy_policy.updated` | `org` | `null` | Org privacy policy changed |
+| `artifact.registered` | `stream` | `null` | Binary artifact registered on a stream |
+| `artifact.deleted` | `stream` | `null` | Artifact soft-deleted |
+| `memory.promoted` | `org` / `stream` | `null` | Derived memory unit promoted org-wide |
+| `audit.logged` | `org` | `null` | Audit record logged |
+| `client.registered` | `org` | `null` | Client endpoint registered |
 
 ## Replay and realtime delivery
 

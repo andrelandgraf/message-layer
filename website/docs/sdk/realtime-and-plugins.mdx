@@ -11,37 +11,22 @@ description: Subscribe to stream events over WebSocket in Node.js and call memor
 
 Opens a WebSocket connection to `/v1/ws`, replays missed events with `streamSeq > fromSeq` and pushes live events as they arrive. Requires the `websocket` plugin on the server.
 
-<Tabs>
-  <Tab title="Node.js 22+ (built-in WebSocket)">
-    ```typescript
-    const handle = client.subscribe(channelId, {
-      streamType: "channel",
-      fromSeq: lastKnownSeq,
-      onEvent: (event) => {
-        if (event.type === "message.appended") {
-          console.log("New message:", event.streamSeq, event.payload);
-        }
-      },
-      onError: (err) => console.error(err),
-      onClose: () => console.log("Socket closed"),
-    });
+```typescript
+const handle = client.subscribe(channelId, {
+  streamType: "channel",
+  fromSeq: lastKnownSeq,
+  onEvent: (event) => {
+    if (event.type === "message.appended") {
+      console.log("New message:", event.streamSeq, event.payload);
+    }
+  },
+  onError: (err) => console.error(err),
+  onClose: () => console.log("Socket closed"),
+});
 
-    // Clean up when shutting down
-    handle.close();
-    ```
-  </Tab>
-  <Tab title="Node.js (custom ws)">
-    ```typescript
-    import { WebSocket } from "ws";
-
-    const handle = client.subscribe(channelId, {
-      WebSocket,
-      fromSeq: 0,
-      onEvent: (event) => console.log(event.type, event.streamSeq),
-    });
-    ```
-  </Tab>
-</Tabs>
+// Clean up when shutting down
+handle.close();
+```
 
 `client.subscribe` passes `principal` and `apiKey` as query parameters on `/v1/ws`. Because `api-key-header-auth` checks only the HTTP upgrade header (`x-api-key`), `client.subscribe` is rejected by servers gated with `api-key-header-auth` alone. For gated WebSocket upgrades, connect directly with `ws` and send the `x-api-key` header, or enable `principal-token-auth` on the server and connect to `/v1/ws?token=<jwt>` (as `SubscribeOptions` has no `token` field).
 

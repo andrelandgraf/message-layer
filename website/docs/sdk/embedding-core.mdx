@@ -36,7 +36,7 @@ const verification = await service.verifyAuditChain(orgId);
 console.log(verification); // { valid: true, firstBadIndex: null, total: ... }
 
 await service.dispose();
-await db.close();
+await db.close?.();
 ```
 
 To embed against Postgres instead of PGlite, swap the database factory:

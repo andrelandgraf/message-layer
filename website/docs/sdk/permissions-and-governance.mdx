@@ -39,7 +39,7 @@ const { revokedGrantIds } = await admin.revokeAllGrantsForActor(
 
 ### `listActorGrants(actorId)`
 
-Returns active `GrantRecord[]` held by `actorId`, including `usesCount`, `remainingUses`, `expiresAt` and `constraints`.
+Returns active `GrantRecord[]` held by `actorId`, including `usesCount`, `remainingUses`, `expiresAt` and `constraints`. Requires `grant:create` (even for the caller's own actor ID).
 
 ### `checkCapability(actorId, capability)`
 
@@ -114,7 +114,7 @@ Lists active commands in the org. Pass `channelId` to include commands scoped to
 
 ### `deleteCommand(commandId)`
 
-Disables a registered command. Allowed for the owning actor or an admin with `grant:create`.
+Disables a registered command. Allowed for the owning actor, an admin with `grant:create`, or a principal with `channel:admin` for channel-scoped commands.
 
 ## Artifacts
 

@@ -96,7 +96,6 @@ Lists open permission requests. Non-admins see only their own requests; filterin
       "action": "message:append",
       "resourceType": "channel",
       "resourceId": "chn_01",
-      "status": "open",
       "context": { "kind": "message.append", "streamId": "chn_01", "partCount": 1 },
       "createdAt": "2026-06-15T18:06:00.000Z"
     }
@@ -200,7 +199,7 @@ Lists active slash commands visible to the principal's org.
 
 ### `DELETE /v1/commands/:commandId`
 
-Disables a registered command so it no longer resolves or appears in `GET /v1/commands`. Allowed for the owning actor or an admin with `grant:create`.
+Disables a registered command so it no longer resolves or appears in `GET /v1/commands`. Allowed for the owning actor, an admin with `grant:create`, or a principal with `channel:admin` for channel-scoped commands.
 
 **Response `200`**
 

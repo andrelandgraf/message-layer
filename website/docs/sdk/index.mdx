@@ -35,7 +35,7 @@ const client = new MessageLayerClient({
 
 | Option | Type | Required | Description |
 | --- | --- | --- | --- |
-| `baseUrl` | `string` | yes | Server base URL (trailing slashes are stripped automatically) |
+| `baseUrl` | `string` | yes | Server base URL (a trailing slash is stripped automatically) |
 | `principal` | `Principal` | no | Identity serialized into the `x-principal` header on every request. Required for all methods except `createOrg` and `createActor`. |
 | `apiKey` | `string` | no | Shared secret for servers using `api-key-header-auth`. Sent in `apiKeyHeader` on HTTP requests. Note: `subscribe()` appends it as a query parameter on the WebSocket URL, which `api-key-header-auth` does not read on upgrade. |
 | `apiKeyHeader` | `string` | no | Custom API key header name (defaults to `x-api-key`) |

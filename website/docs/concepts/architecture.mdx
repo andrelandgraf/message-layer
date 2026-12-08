@@ -34,18 +34,26 @@ Agents, web clients and background workers interact through the HTTP API, WebSoc
 
 ## Storage abstraction
 
-Core talks to SQL through a three-method `SqlDatabase` interface:
+Core talks to SQL through the `SqlDatabase` interface (`src/db.ts`):
 
 ```typescript
-export type SqlDatabase = {
-  readonly adapter: "pglite" | "postgres";
-  query: <T extends QueryRow = QueryRow>(
+export type DbClient = {
+  readonly query: (
     sql: string,
-    params?: readonly unknown[],
-  ) => Promise<QueryResult<T>>;
-  tx: <T>(fn: (db: SqlDatabase) => Promise<T>) => Promise<T>;
-  acquireTxClient?: () => Promise<TxClient>;
-  close: () => Promise<void>;
+    params?: readonly SqlValue[],
+  ) => Promise<{ rows: QueryResultRow[] }>;
+};
+
+export type AcquiredTxClient = {
+  readonly client: DbClient;
+  readonly release: () => Promise<void>;
+};
+
+export type SqlDatabase = DbClient & {
+  readonly adapter: "pglite" | "postgres";
+  readonly tx: <T>(fn: (tx: DbClient) => Promise<T>) => Promise<T>;
+  readonly acquireTxClient: () => Promise<AcquiredTxClient>;
+  readonly close?: () => Promise<void> | void;
 };
 ```
 

@@ -36,7 +36,7 @@ Verifies short-lived HS256 JWTs minted by your host application (`Authorization:
 | `apiKeyEnvKey` | `"MESSAGE_LAYER_API_KEY"` | Env variable read when `injectApiKey` is `true` |
 | `apiKeyHeader` | `"x-api-key"` | Header name used for injected API key |
 | `protectedPrefixes` | `["/v1/"]` | Path prefixes the plugin acts on |
-| `replayWindowSeconds` | `0` (disabled) | Track token `jti` values in-process and reject replays within this window |
+| `replayWindowSeconds` | `0` (disabled) | Any value `> 0` enables in-process `jti` replay tracking, rejecting reused `jti` values until the token's `exp` elapses |
 
 ### Minting tokens from trusted host code
 
