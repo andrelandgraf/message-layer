@@ -119,16 +119,8 @@ const checkPreAppendCapabilities = (
     return null;
   });
 
-const appendMessageOp = (deps: MessageDeps) =>
-  Effect.fn("messages.append")(function* (
-    principal: Principal,
-    input: AppendMessageInput,
-  ): Effect.fn.Return<
-    AppendMessageResult,
-    PermissionDeniedError | ResourceNotFoundError | ValidationFailedError | DatabaseError
-  > {
-    yield* deps.privacy.assertOrgActor(principal);
-
+const validateAppendInput = (input: AppendMessageInput) =>
+  Effect.gen(function* () {
     const streamType = yield* decodeStreamType(input.streamType);
 
     if (input.streamId.length === 0) {
@@ -144,7 +136,10 @@ const appendMessageOp = (deps: MessageDeps) =>
       (part) =>
         Schema.decodeEffect(MessagePartSchema)(part).pipe(
           Effect.mapError((cause) =>
-            ValidationFailedError.make({ message: `invalid message part: ${String(cause)}`, cause }),
+            ValidationFailedError.make({
+              message: `invalid message part: ${String(cause)}`,
+              cause,
+            }),
           ),
         ),
       { concurrency: 1 },
@@ -153,6 +148,21 @@ const appendMessageOp = (deps: MessageDeps) =>
     if (parts.length === 0) {
       return yield* ValidationFailedError.make({ message: "parts must be non-empty" });
     }
+
+    return { streamType, parts };
+  });
+
+const appendMessageOp = (deps: MessageDeps) =>
+  Effect.fn("messages.append")(function* (
+    principal: Principal,
+    input: AppendMessageInput,
+  ): Effect.fn.Return<
+    AppendMessageResult,
+    PermissionDeniedError | ResourceNotFoundError | ValidationFailedError | DatabaseError
+  > {
+    yield* deps.privacy.assertOrgActor(principal);
+
+    const { streamType, parts } = yield* validateAppendInput(input);
 
     const resolved = yield* deps.privacy.assertStreamReadable(
       principal,

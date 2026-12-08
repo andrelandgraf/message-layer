@@ -167,7 +167,18 @@ const registerArtifactOp = (deps: ArtifactDeps) =>
       createdAt,
       size,
     }).pipe(
-      Effect.onError(() => deps.storage.delete({ key: storageKey }).pipe(Effect.ignore)),
+      Effect.onError(() =>
+        deps.storage
+          .delete({ key: storageKey })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                `failed to clean up artifact blob ${storageKey}`,
+                error.message,
+              ),
+            ),
+          ),
+      ),
     );
 
     yield* deps.bus.publishAll(events);

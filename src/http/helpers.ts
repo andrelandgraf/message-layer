@@ -2,7 +2,7 @@ import { Effect, Match, Result, Schema } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { ValidationFailedError, toHttpErrorPayload } from "../core/errors.js";
 import type { MessageLayerDomainError } from "../core/errors.js";
-import { PrincipalSchema } from "../core/schemas.js";
+import { formatSchemaError, PrincipalSchema } from "../core/schemas.js";
 import type { JsonValue, Principal } from "../core/schemas.js";
 
 export type JsonResponseBody =
@@ -68,7 +68,7 @@ export const decodeJsonBody = <A, I>(
 
     return yield* Schema.decodeUnknownEffect(schema)(raw).pipe(
       Effect.mapError((cause) =>
-        ValidationFailedError.make({ message: String(cause), cause }),
+        ValidationFailedError.make({ message: formatSchemaError(cause), cause }),
       ),
     );
   });
@@ -88,9 +88,35 @@ export const decodeOptionalJsonBody = <A, I>(
     }
 
     return yield* Schema.decodeEffect(Schema.fromJsonString(schema))(text).pipe(
-      Effect.mapError((cause) => ValidationFailedError.make({ message: String(cause), cause })),
+      Effect.mapError((cause) =>
+        ValidationFailedError.make({ message: formatSchemaError(cause), cause }),
+      ),
     );
   });
+
+const NonNegativeIntFromStringSchema = Schema.FiniteFromString.pipe(
+  Schema.check(Schema.isInt(), Schema.isGreaterThanOrEqualTo(0)),
+);
+
+export const decodeOptionalIntQueryParam = (
+  query: URLSearchParams,
+  name: string,
+): Effect.Effect<number | undefined, ValidationFailedError> => {
+  const raw = query.get(name);
+
+  if (raw === null) {
+    return Effect.undefined;
+  }
+
+  return Schema.decodeEffect(NonNegativeIntFromStringSchema)(raw).pipe(
+    Effect.mapError((cause) =>
+      ValidationFailedError.make({
+        message: `${name}: ${formatSchemaError(cause)}`,
+        cause,
+      }),
+    ),
+  );
+};
 
 export const readPathParam = (
   name: string,

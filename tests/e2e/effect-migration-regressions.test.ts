@@ -299,26 +299,27 @@ describe("Effect v4 migration regressions and security fixes", () => {
     };
 
     const observedTxCalls: string[] = [];
-    // Custom SqlDatabase without acquireTxClient to verify fallback through db.tx() too!
     const customDb: SqlDatabase = {
       adapter: realDb.adapter,
       query: (sql, params) => realDb.query(sql, params),
-      tx: async (fn) => {
-        observedTxCalls.push("tx");
-        return realDb.tx(async (txClient) => {
-          const wrappedClient = {
+      tx: (fn) => realDb.tx(fn),
+      acquireTxClient: async () => {
+        observedTxCalls.push("acquireTxClient");
+        const acquired = await realDb.acquireTxClient();
+        return {
+          client: {
             query: async <T extends Record<string, unknown>>(
               sql: string,
-              params?: Array<string | number | null>,
+              params?: readonly (string | number | null)[],
             ) => {
               if (failNextOrgDelete && sql.includes("DELETE FROM organizations")) {
                 throw new Error("simulated db failure during org delete");
               }
-              return txClient.query<T>(sql, params);
+              return acquired.client.query<T>(sql, params);
             },
-          };
-          return fn(wrappedClient);
-        });
+          },
+          release: acquired.release,
+        };
       },
       close: () => realDb.close?.() ?? Promise.resolve(),
     };
@@ -495,6 +496,9 @@ describe("Effect v4 migration regressions and security fixes", () => {
       tx: async () => {
         throw new Error("ERROR: duplicate key value violates unique constraint secret_idx");
       },
+      acquireTxClient: async () => {
+        throw new Error("ERROR: duplicate key value violates unique constraint secret_idx");
+      },
       close: () => realDb.close?.() ?? Promise.resolve(),
     };
     const service = new MessageLayer(failingDb);
@@ -625,6 +629,61 @@ describe("Effect v4 migration regressions and security fixes", () => {
     } finally {
       await server.close();
       await realDb.close?.();
+    }
+  });
+
+  test("malformed numeric query params return HTTP 400 validation errors instead of 500", async () => {
+    const db = await createPgliteDatabase("memory://");
+    const service = new MessageLayer(db);
+    const app = createApp(service);
+
+    try {
+      const orgId = await service.createOrg("query-validation-org");
+      const actorId = await service.createActor(orgId, "human", "Alice");
+      const principal: Principal = {
+        actorId,
+        orgId,
+        scopes: ["channel:create", "audit:read"],
+        provider: "test",
+      };
+      const channelId = await service.createChannel(principal, "general", "public");
+
+      const badUrls = [
+        `/v1/streams/${channelId}/messages?afterSeq=abc`,
+        `/v1/streams/${channelId}/messages?limit=abc`,
+        `/v1/streams/${channelId}/messages?afterSeq=1.5`,
+        `/v1/streams/${channelId}/subscribe?fromSeq=x`,
+        `/v1/audit/rows?limit=abc`,
+      ];
+
+      for (const path of badUrls) {
+        const res = await app.fetch(
+          new Request(`http://localhost${path}`, {
+            headers: { "x-principal": JSON.stringify(principal) },
+          }),
+        );
+        expect(res.status, path).toBe(400);
+        const body = (await res.json()) as { code: string; error: string };
+        expect(body.code).toBe("VALIDATION");
+      }
+
+      // Also verify body schema errors include the field path without SchemaError(...) wrapper.
+      const badOrg = await app.fetch(
+        new Request("http://localhost/v1/orgs", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ name: 123 }),
+        }),
+      );
+      expect(badOrg.status).toBe(400);
+      const badOrgBody = (await badOrg.json()) as { error: string; code: string };
+      expect(badOrgBody.code).toBe("VALIDATION");
+      expect(badOrgBody.error).toContain("name:");
+      expect(badOrgBody.error).not.toContain("SchemaError(");
+    } finally {
+      await app.dispose();
+      await service.dispose();
+      await db.close?.();
     }
   });
 });

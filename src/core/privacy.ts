@@ -122,22 +122,24 @@ const loadThreadQuery = (db: DatabaseApi, threadId: string) =>
       Effect.withSpan("privacy.load_thread"),
     );
 
-const inferStreamTypeQuery = (db: DatabaseApi, streamId: string) =>
-  Effect.gen(function* () {
-    const channel = yield* db.queryOne("SELECT 1 FROM channels WHERE id=?", [streamId]);
+const inferStreamTypeQuery = Effect.fn("privacy.infer_stream_type")(function* (
+  db: DatabaseApi,
+  streamId: string,
+) {
+  const channel = yield* db.queryOne("SELECT 1 FROM channels WHERE id=?", [streamId]);
 
-    if (channel !== null) {
-      return "channel" as const;
-    }
+  if (channel !== null) {
+    return "channel" as const;
+  }
 
-    const thread = yield* db.queryOne("SELECT 1 FROM threads WHERE id=?", [streamId]);
+  const thread = yield* db.queryOne("SELECT 1 FROM threads WHERE id=?", [streamId]);
 
-    if (thread !== null) {
-      return "thread" as const;
-    }
+  if (thread !== null) {
+    return "thread" as const;
+  }
 
-    return yield* ResourceNotFoundError.make({ message: `stream not found: ${streamId}` });
-  }).pipe(Effect.withSpan("privacy.infer_stream_type"));
+  return yield* ResourceNotFoundError.make({ message: `stream not found: ${streamId}` });
+});
 
 const isChannelMemberQuery = (db: DatabaseApi, orgId: string, actorId: string, channelId: string) =>
   db
@@ -180,58 +182,59 @@ const resolveStreamChannelQuery = (
     };
   }).pipe(Effect.withSpan("privacy.resolve_stream_channel"));
 
-const assertOrgActorQuery = (db: DatabaseApi, principal: Principal) =>
-  Effect.gen(function* () {
-    const validated = yield* parsePrincipal(principal);
+const assertOrgActorQuery = Effect.fn("privacy.assert_org_actor")(function* (
+  db: DatabaseApi,
+  principal: Principal,
+) {
+  const validated = yield* parsePrincipal(principal);
 
-    const row = yield* db.queryOne("SELECT 1 FROM actors WHERE id=? AND org_id=?", [
-      validated.actorId,
-      validated.orgId,
-    ]);
+  const row = yield* db.queryOne("SELECT 1 FROM actors WHERE id=? AND org_id=?", [
+    validated.actorId,
+    validated.orgId,
+  ]);
 
-    if (row === null) {
-      return yield* PermissionDeniedError.make({ message: "actor is not in org" });
-    }
+  if (row === null) {
+    return yield* PermissionDeniedError.make({ message: "actor is not in org" });
+  }
 
-    return validated;
-  }).pipe(Effect.withSpan("privacy.assert_org_actor"));
+  return validated;
+});
 
-const assertStreamReadableQuery = (
+const assertStreamReadableQuery = Effect.fn("privacy.assert_stream_readable")(function* (
   db: DatabaseApi,
   principal: Principal,
   streamId: string,
   streamType: StreamType,
-) =>
-  Effect.gen(function* () {
-    const resolved = yield* resolveStreamChannelQuery(db, streamId, streamType);
+) {
+  const resolved = yield* resolveStreamChannelQuery(db, streamId, streamType);
 
-    if (resolved === null) {
-      return yield* ResourceNotFoundError.make({ message: `${streamType} not found: ${streamId}` });
-    }
+  if (resolved === null) {
+    return yield* ResourceNotFoundError.make({ message: `${streamType} not found: ${streamId}` });
+  }
 
-    if (resolved.orgId !== principal.orgId) {
-      return yield* PermissionDeniedError.make({ message: "stream not in principal org" });
-    }
+  if (resolved.orgId !== principal.orgId) {
+    return yield* PermissionDeniedError.make({ message: "stream not in principal org" });
+  }
 
-    if (resolved.visibility === "public" && resolved.parentVisibility !== "private") {
-      return resolved;
-    }
-
-    const isMember = yield* isChannelMemberQuery(
-      db,
-      principal.orgId,
-      principal.actorId,
-      resolved.channelId,
-    );
-
-    if (!isMember) {
-      return yield* PermissionDeniedError.make({
-        message: "stream is private and principal is not a member of the owning channel",
-      });
-    }
-
+  if (resolved.visibility === "public" && resolved.parentVisibility !== "private") {
     return resolved;
-  }).pipe(Effect.withSpan("privacy.assert_stream_readable"));
+  }
+
+  const isMember = yield* isChannelMemberQuery(
+    db,
+    principal.orgId,
+    principal.actorId,
+    resolved.channelId,
+  );
+
+  if (!isMember) {
+    return yield* PermissionDeniedError.make({
+      message: "stream is private and principal is not a member of the owning channel",
+    });
+  }
+
+  return resolved;
+});
 
 export type PrivacyApi = {
   readonly assertOrgActor: (
@@ -297,28 +300,34 @@ export class PrivacyService extends Context.Service<PrivacyService, PrivacyApi>(
         resolveStreamChannelQuery(db, streamId, streamType),
       assertStreamReadable: (principal: Principal, streamId: string, streamType: StreamType) =>
         assertStreamReadableQuery(db, principal, streamId, streamType),
-      assertCanReadStream: (principal: Principal, streamId: string, streamType?: StreamType) =>
-        Effect.gen(function* () {
-          yield* assertOrgActorQuery(db, principal);
+      assertCanReadStream: Effect.fn("privacy.assert_can_read_stream")(function* (
+        principal: Principal,
+        streamId: string,
+        streamType?: StreamType,
+      ) {
+        yield* assertOrgActorQuery(db, principal);
 
-          const resolved = yield* resolveType(streamId, streamType);
+        const resolved = yield* resolveType(streamId, streamType);
 
-          yield* assertStreamReadableQuery(db, principal, streamId, resolved);
-        }).pipe(Effect.withSpan("privacy.assert_can_read_stream")),
-      describeStream: (principal: Principal, streamId: string, streamType?: StreamType) =>
-        Effect.gen(function* () {
-          yield* assertOrgActorQuery(db, principal);
+        yield* assertStreamReadableQuery(db, principal, streamId, resolved);
+      }),
+      describeStream: Effect.fn("privacy.describe_stream")(function* (
+        principal: Principal,
+        streamId: string,
+        streamType?: StreamType,
+      ) {
+        yield* assertOrgActorQuery(db, principal);
 
-          const resolvedType = yield* resolveType(streamId, streamType);
-          const info = yield* assertStreamReadableQuery(db, principal, streamId, resolvedType);
+        const resolvedType = yield* resolveType(streamId, streamType);
+        const info = yield* assertStreamReadableQuery(db, principal, streamId, resolvedType);
 
-          return {
-            orgId: info.orgId,
-            streamType: resolvedType,
-            visibility: info.visibility,
-            channelId: info.channelId,
-          };
-        }).pipe(Effect.withSpan("privacy.describe_stream")),
+        return {
+          orgId: info.orgId,
+          streamType: resolvedType,
+          visibility: info.visibility,
+          channelId: info.channelId,
+        };
+      }),
     };
   });
 

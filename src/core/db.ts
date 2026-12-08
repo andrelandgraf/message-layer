@@ -1,6 +1,17 @@
-import { Context, Effect, Exit, Layer, Schema } from "effect";
+import { Context, Effect, Layer, Predicate, Schema } from "effect";
 import type { AcquiredTxClient, DbClient, QueryResultRow, SqlDatabase, SqlValue } from "../db.js";
 import { DatabaseError } from "./errors.js";
+
+const toSanitizedDbCause = (cause: unknown): { readonly code?: string; readonly message: string } => {
+  const message = cause instanceof Error ? cause.message : String(cause);
+
+  const code =
+    Predicate.isObject(cause) && "code" in cause && Predicate.isString(cause.code)
+      ? cause.code
+      : undefined;
+
+  return code === undefined ? { message } : { code, message };
+};
 
 export type SqlTransaction = {
   readonly query: (
@@ -51,12 +62,15 @@ const makeQuery =
 
         return res.rows;
       },
-      catch: (cause) =>
-        DatabaseError.make({
+      catch: (cause) => {
+        const sanitized = toSanitizedDbCause(cause);
+
+        return DatabaseError.make({
           operation: "db.query",
-          message: cause instanceof Error ? cause.message : String(cause),
-          cause,
-        }),
+          message: sanitized.message,
+          cause: sanitized,
+        });
+      },
     }).pipe(Effect.withSpan("db.query"));
 
 const wrapDbClient = (client: DbClient): SqlTransaction => {
@@ -102,85 +116,44 @@ const wrapDbClient = (client: DbClient): SqlTransaction => {
   };
 };
 
-const acquireConnection = (
-  acquire: () => Promise<AcquiredTxClient>,
-): Effect.Effect<AcquiredTxClient, DatabaseError> =>
+const acquireConnection = (db: SqlDatabase): Effect.Effect<AcquiredTxClient, DatabaseError> =>
   Effect.tryPromise({
-    try: async () => acquire(),
-    catch: (cause) =>
-      DatabaseError.make({
+    try: async () => db.acquireTxClient(),
+    catch: (cause) => {
+      const sanitized = toSanitizedDbCause(cause);
+
+      return DatabaseError.make({
         operation: "db.tx.acquire",
-        message: cause instanceof Error ? cause.message : String(cause),
-        cause,
-      }),
+        message: sanitized.message,
+        cause: sanitized,
+      });
+    },
   });
 
 const releaseConnection = (acquired: AcquiredTxClient): Effect.Effect<void> =>
   Effect.promise(async () => acquired.release());
 
-const runCallbackTransaction = <A, E>(
-  db: SqlDatabase,
-  fn: (tx: SqlTransaction) => Effect.Effect<A, E>,
-): Effect.Effect<A, E | DatabaseError> =>
-  Effect.gen(function* () {
-    const context = yield* Effect.context();
-    let capturedFailure: Exit.Failure<A, E> | null = null;
-
-    const outcome = yield* Effect.tryPromise({
-      try: async () =>
-        db.tx(async (txClient) => {
-          const exit = await Effect.runPromiseExitWith(context)(fn(wrapDbClient(txClient)));
-
-          if (Exit.isFailure(exit)) {
-            capturedFailure = exit;
-            throw new Error("effect transaction rollback");
-          }
-
-          return exit.value;
-        }),
-      catch: (cause) =>
-        DatabaseError.make({
-          operation: "db.tx",
-          message: cause instanceof Error ? cause.message : String(cause),
-          cause,
-        }),
-    }).pipe(
-      Effect.catch((dbError): Effect.Effect<A, E | DatabaseError> => {
-        if (capturedFailure !== null) {
-          return Effect.failCause(capturedFailure.cause);
-        }
-
-        return Effect.fail(dbError);
-      }),
-    );
-
-    return outcome;
-  }).pipe(Effect.withSpan("db.tx"));
-
 const runTransaction = <A, E>(
   db: SqlDatabase,
   fn: (tx: SqlTransaction) => Effect.Effect<A, E>,
-): Effect.Effect<A, E | DatabaseError> => {
-  const acquire = db.acquireTxClient;
-
-  if (acquire === undefined) {
-    return runCallbackTransaction(db, fn);
-  }
-
-  return Effect.acquireUseRelease(
-    acquireConnection(async () => acquire.call(db)),
+): Effect.Effect<A, E | DatabaseError> =>
+  Effect.acquireUseRelease(
+    acquireConnection(db),
     (acquired) => {
       const tx = wrapDbClient(acquired.client);
 
       return tx.query("BEGIN").pipe(
         Effect.andThen(fn(tx)),
         Effect.tap(() => tx.query("COMMIT")),
-        Effect.onError(() => tx.query("ROLLBACK").pipe(Effect.ignore)),
+        Effect.onError(() =>
+          tx
+            .query("ROLLBACK")
+            .pipe(Effect.catch((error) => Effect.logWarning("db.tx rollback failed", error.message))),
+        ),
       );
     },
     releaseConnection,
   ).pipe(Effect.withSpan("db.tx"));
-};
 
 export type DatabaseApi = {
   readonly raw: SqlDatabase;

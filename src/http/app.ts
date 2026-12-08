@@ -169,9 +169,24 @@ export class MessageLayerHttpApp {
             entry.handler.pipe(
               Effect.tapError((error) =>
                 Match.value(error).pipe(
-                  Match.tag("DatabaseError", (err) => Effect.logError("HTTP route failed", err)),
-                  Match.tag("StorageError", (err) => Effect.logError("HTTP route failed", err)),
-                  Match.tag("TransportError", (err) => Effect.logError("HTTP route failed", err)),
+                  Match.tag("DatabaseError", (err) =>
+                    Effect.logError("HTTP route failed", {
+                      operation: err.operation,
+                      message: err.message,
+                    }),
+                  ),
+                  Match.tag("StorageError", (err) =>
+                    Effect.logError("HTTP route failed", {
+                      operation: err.operation,
+                      message: err.message,
+                    }),
+                  ),
+                  Match.tag("TransportError", (err) =>
+                    Effect.logError("HTTP route failed", {
+                      operation: err.operation,
+                      message: err.message,
+                    }),
+                  ),
                   Match.orElse(() => Effect.void),
                 ),
               ),

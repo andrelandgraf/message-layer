@@ -86,7 +86,7 @@ export const buildCommandInvokeRequestContext = (
   })),
 });
 
-const resolveSingleCommand = (
+const resolveLongFormCommand = (
   db: DatabaseApi,
   orgId: string,
   channelId: string,
@@ -94,39 +94,48 @@ const resolveSingleCommand = (
 ) =>
   Effect.gen(function* () {
     const colonIdx = rawCommand.indexOf(":");
+    const ownerName = rawCommand.slice(0, colonIdx).trim();
+    const cmdName = rawCommand.slice(colonIdx + 1).trim();
 
-    if (colonIdx > 0) {
-      const ownerName = rawCommand.slice(0, colonIdx).trim();
-      const cmdName = rawCommand.slice(colonIdx + 1).trim();
+    if (ownerName.length === 0 || cmdName.length === 0) {
+      return yield* ValidationFailedError.make({
+        message: `invalid long-form command syntax: ${rawCommand}`,
+      });
+    }
 
-      if (ownerName.length === 0 || cmdName.length === 0) {
-        return yield* ValidationFailedError.make({
-          message: `invalid long-form command syntax: ${rawCommand}`,
-        });
-      }
+    const ownerRow = yield* db.queryRowOne(
+      "SELECT id FROM actors WHERE org_id=? AND display_name=? LIMIT 1",
+      [orgId, ownerName],
+      IdRowSchema,
+    );
 
-      const ownerRow = yield* db.queryRowOne(
-        "SELECT id FROM actors WHERE org_id=? AND display_name=? LIMIT 1",
-        [orgId, ownerName],
-        IdRowSchema,
-      );
+    if (ownerRow === null) {
+      return { commandId: null, ownerActorId: null };
+    }
 
-      if (ownerRow === null) {
-        return { commandId: null, ownerActorId: null };
-      }
+    const cmdRow = yield* db.queryRowOne(
+      `SELECT id, owner_actor_id FROM registered_commands
+        WHERE org_id=? AND owner_actor_id=? AND name=? AND status='active'
+        ORDER BY CASE WHEN channel_id=? THEN 0 ELSE 1 END ASC
+        LIMIT 1`,
+      [orgId, ownerRow.id, cmdName, channelId],
+      LongFormCommandRowSchema,
+    );
 
-      const cmdRow = yield* db.queryRowOne(
-        `SELECT id, owner_actor_id FROM registered_commands
-          WHERE org_id=? AND owner_actor_id=? AND name=? AND status='active'
-          ORDER BY CASE WHEN channel_id=? THEN 0 ELSE 1 END ASC
-          LIMIT 1`,
-        [orgId, ownerRow.id, cmdName, channelId],
-        LongFormCommandRowSchema,
-      );
+    return cmdRow === null
+      ? { commandId: null, ownerActorId: null }
+      : { commandId: cmdRow.id, ownerActorId: cmdRow.owner_actor_id };
+  });
 
-      return cmdRow === null
-        ? { commandId: null, ownerActorId: null }
-        : { commandId: cmdRow.id, ownerActorId: cmdRow.owner_actor_id };
+const resolveSingleCommand = (
+  db: DatabaseApi,
+  orgId: string,
+  channelId: string,
+  rawCommand: string,
+) =>
+  Effect.gen(function* () {
+    if (rawCommand.includes(":") && rawCommand.indexOf(":") > 0) {
+      return yield* resolveLongFormCommand(db, orgId, channelId, rawCommand);
     }
 
     const cmdRows = yield* db.queryRows(

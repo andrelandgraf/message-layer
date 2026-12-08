@@ -77,6 +77,20 @@ const createOrgOp = (deps: OrgDeps) =>
     return orgId;
   });
 
+const ORG_SCOPED_DELETE_STATEMENTS = [
+  "DELETE FROM message_parts WHERE message_id IN (SELECT id FROM messages WHERE org_id=?)",
+  "DELETE FROM messages WHERE org_id=?",
+  "DELETE FROM artifacts WHERE org_id=?",
+  "DELETE FROM registered_commands WHERE org_id=?",
+  "DELETE FROM threads WHERE org_id=?",
+  "DELETE FROM channels WHERE org_id=?",
+  "DELETE FROM memberships WHERE org_id=?",
+  "DELETE FROM cursors WHERE org_id=?",
+  "DELETE FROM grants WHERE org_id=?",
+  "DELETE FROM permission_requests WHERE org_id=?",
+  "DELETE FROM clients WHERE org_id=?",
+] as const;
+
 const deleteOrgRowsInTx = (tx: SqlTransaction, orgId: string) =>
   Effect.gen(function* () {
     const channelRows = yield* tx.queryRows(
@@ -102,20 +116,11 @@ const deleteOrgRowsInTx = (tx: SqlTransaction, orgId: string) =>
       ...threadRows.map((row) => row.id),
     ];
 
-    yield* tx.query(
-      "DELETE FROM message_parts WHERE message_id IN (SELECT id FROM messages WHERE org_id=?)",
-      [orgId],
+    yield* Effect.forEach(
+      ORG_SCOPED_DELETE_STATEMENTS,
+      (sql) => tx.query(sql, [orgId]),
+      { concurrency: 1 },
     );
-    yield* tx.query("DELETE FROM messages WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM artifacts WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM registered_commands WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM threads WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM channels WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM memberships WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM cursors WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM grants WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM permission_requests WHERE org_id=?", [orgId]);
-    yield* tx.query("DELETE FROM clients WHERE org_id=?", [orgId]);
 
     if (streamIds.length > 0) {
       const placeholders = streamIds.map(() => "?").join(",");
@@ -170,7 +175,14 @@ const deleteOrgOp = (deps: OrgDeps) =>
     // org deletion never leaves live artifact rows pointing at missing blobs.
     yield* Effect.forEach(
       deletedCounts.storageKeys,
-      (key) => deps.storage.delete({ key }).pipe(Effect.ignore),
+      (key) =>
+        deps.storage
+          .delete({ key })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(`failed to delete artifact blob ${key}`, error.message),
+            ),
+          ),
       { concurrency: 1 },
     );
 

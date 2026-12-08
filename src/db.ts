@@ -23,7 +23,7 @@ export type AcquiredTxClient = {
 export type SqlDatabase = DbClient & {
   readonly adapter: SqlAdapter;
   readonly tx: <T>(fn: (tx: DbClient) => Promise<T>) => Promise<T>;
-  readonly acquireTxClient?: () => Promise<AcquiredTxClient>;
+  readonly acquireTxClient: () => Promise<AcquiredTxClient>;
   readonly close?: () => Promise<void> | void;
 };
 

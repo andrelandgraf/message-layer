@@ -4,6 +4,7 @@ import { MessageService } from "../core/messages.js";
 import type { MessageLayerHttpApp } from "./app.js";
 import {
   decodeJsonBody,
+  decodeOptionalIntQueryParam,
   getSearchParams,
   jsonResponse,
   readPathParam,
@@ -59,8 +60,8 @@ export const registerMessageRoutes = (app: MessageLayerHttpApp): void => {
       const streamId = yield* readPathParam("streamId");
       const req = yield* HttpServerRequest.HttpServerRequest;
       const query = getSearchParams(req);
-      const afterSeq = Number(query.get("afterSeq") ?? "0");
-      const limit = Number(query.get("limit") ?? "50");
+      const afterSeq = (yield* decodeOptionalIntQueryParam(query, "afterSeq")) ?? 0;
+      const limit = (yield* decodeOptionalIntQueryParam(query, "limit")) ?? 50;
       const messages = yield* MessageService;
       const list = yield* messages.listMessages(principal, streamId, { afterSeq, limit });
 
@@ -76,7 +77,7 @@ export const registerMessageRoutes = (app: MessageLayerHttpApp): void => {
       const streamId = yield* readPathParam("streamId");
       const req = yield* HttpServerRequest.HttpServerRequest;
       const query = getSearchParams(req);
-      const fromSeq = Number(query.get("fromSeq") ?? "0");
+      const fromSeq = (yield* decodeOptionalIntQueryParam(query, "fromSeq")) ?? 0;
       const messages = yield* MessageService;
       const events = yield* messages.subscribe(principal, streamId, { fromSeq });
 

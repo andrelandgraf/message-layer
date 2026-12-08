@@ -9,6 +9,7 @@ import { decodeStrictBase64, sanitizeDispositionFilename } from "../core/utils.j
 import type { MessageLayerHttpApp } from "./app.js";
 import {
   decodeJsonBody,
+  decodeOptionalIntQueryParam,
   getSearchParams,
   jsonResponse,
   readPathParam,
@@ -187,8 +188,8 @@ const registerAuditAndClientRoutes = (app: MessageLayerHttpApp): void => {
       const req = yield* HttpServerRequest.HttpServerRequest;
       const query = getSearchParams(req);
       const actorId = query.get("actorId") ?? undefined;
-      const limitRaw = query.get("limit");
-      const limit = limitRaw === null ? undefined : Math.max(1, Math.min(5000, Number(limitRaw)));
+      const parsedLimit = yield* decodeOptionalIntQueryParam(query, "limit");
+      const limit = parsedLimit === undefined ? undefined : Math.max(1, Math.min(5000, parsedLimit));
       const audit = yield* AuditService;
       const rows = yield* audit.auditRows(principal.orgId, { actorId, limit });
 
