@@ -226,12 +226,11 @@ describe("Wave 4B: memory & search full branch coverage", () => {
       streamType: "thread",
     });
 
-    // visibleStreamIdsFor: streamIdFilter denied -> [], non-PermissionError rethrows, org with 0 channels -> []
     expect(await visibleStreamIdsFor(fakeCtx, nonMember, privCh)).toEqual([]);
     expect(await visibleStreamIdsFor(fakeCtx, emptyActor, null)).toEqual([]);
     await expect(
       visibleStreamIdsFor(fakeCtx, admin, "nonexistent-stream-id"),
-    ).rejects.toThrow();
+    ).rejects.toThrow(NotFoundError);
 
     // Memory unit with no source_messages rows exercises `sources.get(id) ?? []` fallback
     await srv.db.query(
@@ -579,13 +578,13 @@ describe("Wave 4B: memory & search full branch coverage", () => {
     unsubPromote();
     expect(promNullRes.status).toBe(200);
 
-    // ValidationError (400) from service during memory list when streamId is malformed or closed DB triggers 500 without leaking DB error details
+    // Closed DB triggers 500 without leaking DB error details
     await errDb.close?.();
     const closedDbRes = await fetch(`${errSrv.address}/v1/memory?promoted=true`, {
       headers: { "x-principal": JSON.stringify(eAdm) },
     });
     expect(closedDbRes.status).toBe(500);
-    expect(await closedDbRes.json()).toEqual({ error: "internal error", code: "INTERNAL_ERROR" });
+    expect(await closedDbRes.json()).toEqual({ error: "internal error", code: "ERROR" });
   });
 
   it("covers search plugin, schemas, indexer, backfill, and routes edge cases", async () => {

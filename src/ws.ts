@@ -155,14 +155,21 @@ const deliverLiveEvent = async (
   ctx.send({ type: "event", event });
 };
 
-const sendSubscribeError = (send: SendFrame, error: Error): void => {
-  if (error instanceof PermissionError) {
-    send({ type: "error", error: error.message, code: "PERMISSION_DENIED" });
-  } else if (error instanceof NotFoundError) {
-    send({ type: "error", error: error.message, code: "NOT_FOUND" });
-  } else {
-    send({ type: "error", error: error.message });
+const replayEvents = (
+  send: SendFrame,
+  replay: readonly DomainEvent[],
+  fromSeq: number,
+): number => {
+  let lastSeq = fromSeq;
+
+  for (const event of replay) {
+    if (isWebSocketEventDeliverable(event)) {
+      send({ type: "event", event });
+      lastSeq = Math.max(lastSeq, Number(event.streamSeq));
+    }
   }
+
+  return lastSeq;
 };
 
 const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): Promise<void> => {
@@ -183,17 +190,7 @@ const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): P
       fromSeq,
     });
 
-    const state = { lastSeq: fromSeq };
-
-    for (const event of replay) {
-      if (isWebSocketEventDeliverable(event)) {
-        ctx.send({ type: "event", event });
-
-        if (event.streamSeq !== null && event.streamSeq > state.lastSeq) {
-          state.lastSeq = event.streamSeq;
-        }
-      }
-    }
+    const state = { lastSeq: replayEvents(ctx.send, replay, fromSeq) };
 
     const target: LiveSubscriptionTarget = {
       streamId: msg.streamId,
@@ -215,7 +212,13 @@ const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): P
     });
     ctx.send({ type: "subscribed", streamId: msg.streamId, lastSeq: state.lastSeq });
   } catch (error) {
-    sendSubscribeError(ctx.send, error instanceof Error ? error : new Error("unexpected error"));
+    if (error instanceof PermissionError) {
+      ctx.send({ type: "error", error: error.message, code: "PERMISSION_DENIED" });
+    } else if (error instanceof NotFoundError) {
+      ctx.send({ type: "error", error: error.message, code: "NOT_FOUND" });
+    } else {
+      ctx.send({ type: "error", error: "internal error" });
+    }
   }
 };
 

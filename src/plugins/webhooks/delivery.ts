@@ -216,7 +216,9 @@ const sendUnpinnedWebhookRequest = async (
       ok: res.ok,
     });
   } catch (error) {
-    return Result.fail(new Error(String(error), { cause: error }));
+    const message = String(error).replace(/^[A-Za-z]*Error:\s*/u, "");
+
+    return Result.fail(new Error(message, { cause: error }));
   }
 };
 

@@ -1,11 +1,10 @@
 import { Result, Schema } from "effect";
 import { JsonRecordSchema, formatSchemaError } from "../../core/schemas.js";
 import type { JsonObject } from "../../core/schemas.js";
-import { SqlDecodeError } from "../../db.js";
 import type { HttpRouteContext } from "../../http/app.js";
 import { parsePrincipalHeader } from "../../http/helpers.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
-import { PermissionError, StreamTypeSchema, ValidationError } from "../../types.js";
+import { NotFoundError, PermissionError, StreamTypeSchema, ValidationError } from "../../types.js";
 import type { Principal } from "../../types.js";
 
 export const CreateStreamBodySchema = Schema.Struct({
@@ -119,22 +118,6 @@ export const parseReadStreamQuery = (
   timeoutMs: parseBoundedInt(query("timeoutMs"), defaultTimeoutMs, { min: 50, max: 120_000 }),
 });
 
-export const durableStreamErrorResponse = (error: Error): Response => {
-  if (error instanceof PermissionError) {
-    return Response.json({ error: error.message, code: "PERMISSION_DENIED" }, { status: 403 });
-  }
-
-  if (error instanceof ValidationError) {
-    return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
-  }
-
-  if (error instanceof SqlDecodeError) {
-    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
-  }
-
-  return Response.json({ error: error.message, code: "ERROR" }, { status: 400 });
-};
-
 export const withDurablePrincipal = async (
   c: HttpRouteContext,
   ctx: PluginRuntimeContext,
@@ -153,6 +136,10 @@ export const withDurablePrincipal = async (
   } catch (error) {
     if (error instanceof PermissionError) {
       return Response.json({ error: error.message, code: "PERMISSION_DENIED" }, { status: 403 });
+    }
+
+    if (error instanceof NotFoundError) {
+      return Response.json({ error: error.message, code: "NOT_FOUND" }, { status: 404 });
     }
 
     if (error instanceof ValidationError) {

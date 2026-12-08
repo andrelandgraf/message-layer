@@ -35,7 +35,7 @@ pnpm run agent:assistant        # Pi assistant agent daemon
 ### Optional Postgres e2e
 
 ```bash
-NEON_NEW_E2E=1 pnpm run test -- tests/e2e/postgres-neon.test.ts
+pnpm run test:live:neon
 ```
 
 When `NEON_TEST_DATABASE_URL` is not set, the test provisions a claimable database from `neon.new`.

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { SqlDecodeError, createPgliteDatabase } from "../../src/db.js";
+import { createPgliteDatabase } from "../../src/db.js";
 import { durableStreamsPlugin } from "../../src/plugins/durable-streams.js";
 import { durableStreamsStoragePlugin } from "../../src/plugins/durable-streams-storage.js";
 import {
@@ -15,7 +15,6 @@ import {
   createSseTailResponse,
   decodeOptionalBody,
   decodeRequiredBody,
-  durableStreamErrorResponse,
   parseBoundedInt,
   safeJsonObject,
 } from "../../src/plugins/durable-streams/shared.js";
@@ -54,13 +53,6 @@ describe("Wave 4C-1: durable-streams & durable-streams-storage 100% coverage", (
     expect(parseBoundedInt("999", 10, { min: 1, max: 20 })).toBe(20);
     expect(parseBoundedInt("-5", 10, { min: 1, max: 20 })).toBe(1);
 
-    // durableStreamErrorResponse
-    expect(durableStreamErrorResponse(new PermissionError("p")).status).toBe(403);
-    expect(durableStreamErrorResponse(new ValidationError("v")).status).toBe(400);
-    expect(durableStreamErrorResponse(new SqlDecodeError("tbl", "bad")).status).toBe(500);
-    expect(durableStreamErrorResponse(new Error("generic")).status).toBe(400);
-
-    // StreamWaiterRegistry: notify with no waiters, multiple waiters (cleanup when size > 0 vs size === 0), abort
     const reg = new StreamWaiterRegistry();
     reg.notify("empty-stream");
     const ac = new AbortController();
@@ -206,7 +198,16 @@ describe("Wave 4C-1: durable-streams & durable-streams-storage 100% coverage", (
       ).toBe(404);
     }
 
-    // Create unlinked stream (exercises empty targetStreamId, capability-based read/write, commit error)
+    // Unknown targetStreamId returns 404 NOT_FOUND via withDurablePrincipal
+    const missingTargetRes = await fetch(base, {
+      method: "POST",
+      headers: { "x-principal": JSON.stringify(owner) },
+      body: JSON.stringify({ targetStreamId: "nonexistent-stream", targetStreamType: "channel" }),
+    });
+    expect(missingTargetRes.status).toBe(404);
+    expect(await missingTargetRes.json()).toEqual({ error: "stream not found: nonexistent-stream", code: "NOT_FOUND" });
+
+    // Create unlinked stream
     const unlinkedRes = await fetch(base, {
       method: "POST",
       headers: { "x-principal": JSON.stringify(owner) },

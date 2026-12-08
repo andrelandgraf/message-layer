@@ -1,5 +1,8 @@
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, describe, expect, test } from "vitest";
 import {
   AgentKernel,
@@ -472,46 +475,66 @@ describe("agent-kernel end-to-end", () => {
       }),
     ).rejects.toThrow(/Unknown model: nonexistent-provider\/nonexistent-model/);
 
-    // Default in-memory session succeeds with real @mariozechner/pi-coding-agent.
-    const session = await piDriver.createSession({
-      cwd: process.cwd(),
-      onToolCall: async () => undefined,
-    });
+    // Isolated agent dir with a local custom model so model resolution never depends on host ~/.pi/agent.
+    const piAgentDir = await mkdtemp(join(tmpdir(), "ml-pi-agent-"));
+    const prevPiAgentDir = process.env.PI_CODING_AGENT_DIR;
+    await writeFile(
+      join(piAgentDir, "models.json"),
+      JSON.stringify({
+        providers: {
+          "test-local": {
+            baseUrl: "http://127.0.0.1:1/v1",
+            api: "openai-completions",
+            apiKey: "test",
+            models: [{ id: "test-model" }],
+          },
+        },
+      }),
+    );
+    process.env.PI_CODING_AGENT_DIR = piAgentDir;
 
     try {
-      expect(typeof session.sessionId).toBe("string");
-      expect(session.sessionId.length).toBeGreaterThan(0);
+      const session = await piDriver.createSession({
+        cwd: process.cwd(),
+        onToolCall: async () => undefined,
+      });
 
-      const unsub = session.subscribe(() => {});
-      const models = await session.availableModels();
-      expect(Array.isArray(models)).toBe(true);
+      try {
+        expect(typeof session.sessionId).toBe("string");
+        expect(session.sessionId.length).toBeGreaterThan(0);
 
-      // setModelById with unknown provider/id, malformed slash, and unknown pattern return false.
-      expect(await session.setModelById("no-such-provider/no-such-id")).toBe(false);
-      expect(await session.setModelById("/missing-provider")).toBe(false);
-      expect(await session.setModelById("definitely-not-a-real-model-id-xyz")).toBe(false);
+        const unsub = session.subscribe(() => {});
+        const models = await session.availableModels();
+        expect(Array.isArray(models)).toBe(true);
 
-      // setModelById with an existing model (both with slash and without slash).
-      const firstModel = session.model ?? models[0];
-      if (firstModel !== undefined) {
-        expect(await session.setModelById(`${firstModel.provider}/${firstModel.id}`)).toBe(true);
-        expect(await session.setModelById(firstModel.id)).toBe(true);
+        expect(await session.setModelById("no-such-provider/no-such-id")).toBe(false);
+        expect(await session.setModelById("/missing-provider")).toBe(false);
+        expect(await session.setModelById("definitely-not-a-real-model-id-xyz")).toBe(false);
 
-        // Creating a session with a valid explicit model resolves cleanly.
+        expect(await session.setModelById("test-local/test-model")).toBe(true);
+        expect(session.model).toMatchObject({ provider: "test-local", id: "test-model" });
+        expect(await session.setModelById("test-model")).toBe(true);
+
         const explicitSession = await piDriver.createSession({
           cwd: process.cwd(),
-          model: { provider: firstModel.provider, id: firstModel.id },
+          model: { provider: "test-local", id: "test-model" },
           onToolCall: async () => undefined,
         });
         explicitSession.dispose();
-      }
 
-      // cycleModel & abort work without network.
-      await session.cycleModel();
-      await session.abort();
-      unsub();
+        await session.cycleModel();
+        await session.abort();
+        unsub();
+      } finally {
+        session.dispose();
+      }
     } finally {
-      session.dispose();
+      if (prevPiAgentDir === undefined) {
+        delete process.env.PI_CODING_AGENT_DIR;
+      } else {
+        process.env.PI_CODING_AGENT_DIR = prevPiAgentDir;
+      }
+      await rm(piAgentDir, { recursive: true, force: true });
     }
 
     // Default sessionDriver in AgentKernel uses createPiSessionDriver().

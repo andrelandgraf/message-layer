@@ -1,6 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { Result } from "effect";
-import { SqlDecodeError } from "../../db.js";
 import type { HttpRouteContext } from "../../http/app.js";
 import { parsePrincipalHeader } from "../../http/helpers.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
@@ -27,22 +26,6 @@ import {
   decodeParams,
   setupView,
 } from "./schemas.js";
-
-const errorResponse = (error: Error): Response => {
-  if (error instanceof PermissionError) {
-    return Response.json({ error: error.message, code: "PERMISSION_DENIED" }, { status: 403 });
-  }
-
-  if (error instanceof ValidationError) {
-    return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
-  }
-
-  if (error instanceof SqlDecodeError) {
-    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
-  }
-
-  return Response.json({ error: error.message, code: "ERROR" }, { status: 400 });
-};
 
 const assertPrincipalInOrg = async (
   principal: Principal,
@@ -74,9 +57,15 @@ const withTelegramPrincipal = async (
 
     return await fn(principal);
   } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
+    if (error instanceof PermissionError) {
+      return Response.json({ error: error.message, code: "PERMISSION_DENIED" }, { status: 403 });
+    }
+
+    if (error instanceof ValidationError) {
+      return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
+    }
+
+    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
   }
 };
 

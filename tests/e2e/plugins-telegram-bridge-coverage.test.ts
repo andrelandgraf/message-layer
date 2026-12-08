@@ -2,6 +2,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { Result } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
+import { createPgliteDatabase } from "../../src/db.js";
 import { telegramBridgePlugin } from "../../src/plugins/telegram-bridge.js";
 import {
   computeWebhookSecret,
@@ -500,23 +501,13 @@ describe("Wave 4C-2: telegram-bridge 100% coverage", () => {
     );
     apiMode = "ok";
 
-    // Outbound PermissionError (human2 cannot read privCh if bound) & unexpected error rethrow
+    // Outbound PermissionError (human2 cannot read privCh if bound)
     await srv.db.query("UPDATE telegram_bridge_setups SET bound_chat_id='300', status='active', human_actor_id=? WHERE id=?", [human2Id, setup3Id]);
     await deliverOutboundTelegramEvent(
       { orgId, streamId: privCh, streamSeq: 1, type: "message.appended", payload: { messageId: msgFail.messageId, actorId: agentId }, createdAt: nowIso },
       fakeCtx,
       { webhookSecretSigningKey: signingKey, telegramApiBaseUrl: tgBase, requestTimeoutMs: 2000 },
     );
-    const origCanRead = srv.service.assertCanReadStream.bind(srv.service);
-    srv.service.assertCanReadStream = async () => {
-      throw new Error("unexpected-read-err");
-    };
-    await deliverOutboundTelegramEvent(
-      { orgId, streamId: privCh, streamSeq: 1, type: "message.appended", payload: { messageId: msgFail.messageId, actorId: agentId }, createdAt: nowIso },
-      fakeCtx,
-      { webhookSecretSigningKey: signingKey, telegramApiBaseUrl: tgBase, requestTimeoutMs: 2000 },
-    );
-    srv.service.assertCanReadStream = origCanRead;
 
     // Rotate secret: 404 missing, 200 active, then disable (with deleteWebhook failure logged), idempotent disable, webhook on disabled setup, rotate on disabled -> 400
     expect((await fetch(`${base}/setups/missing/rotate-webhook-secret`, { method: "POST", headers: { "x-principal": JSON.stringify(manager) } })).status).toBe(404);
@@ -526,37 +517,99 @@ describe("Wave 4C-2: telegram-bridge 100% coverage", () => {
     apiMode = "fail-deletewebhook";
     expect((await fetch(`${base}/setups/${setup1Id}/disable`, { method: "POST", headers: { "x-principal": JSON.stringify(manager) } })).status).toBe(200);
     apiMode = "ok";
-    // Idempotent disable on already-disabled setup
     expect((await fetch(`${base}/setups/${setup1Id}/disable`, { method: "POST", headers: { "x-principal": JSON.stringify(manager) } })).status).toBe(200);
-    // Rotate on disabled setup -> 400
     expect((await fetch(`${base}/setups/${setup1Id}/rotate-webhook-secret`, { method: "POST", headers: { "x-principal": JSON.stringify(manager) } })).status).toBe(400);
-    // Inbound webhook on disabled setup -> 200 ignored setup-disabled
     expect(
       ((await (await postWh(setup1Id, sec1, "{}")).json()) as { reason: string }).reason,
     ).toBe("setup-disabled");
 
-    // Disable setup2 with deleteWebhook succeeding
     expect((await fetch(`${base}/setups/${setup2Id}/disable`, { method: "POST", headers: { "x-principal": JSON.stringify(manager) } })).status).toBe(200);
 
-    // Error response branches in routes.ts: SqlDecodeError (500), generic Error (400), non-Error (500)
-    const origDbQuery = srv.db.query.bind(srv.db);
-    let errKind: "decode" | "generic" | "nonerror" | "none" = "none";
-    srv.db.query = async (sql, params) => {
-      if (sql.includes("FROM telegram_bridge_setups")) {
-        if (errKind === "decode") return { rows: [{ id: 123 }] };
-        if (errKind === "generic") throw new Error("generic-tg-err");
-        if (errKind === "nonerror") throw "raw-tg-err";
-      }
-      return origDbQuery(sql, params);
+    // Real closed-DB failures trigger sanitized 500 in routes and non-PermissionError handling in outbound delivery
+    const errDb = await createPgliteDatabase();
+    const errSrv = await startServer({
+      port: 0,
+      db: errDb,
+      logger: () => {},
+      config: {
+        port: 0,
+        storage: { adapter: "pglite", path: "memory://" },
+        artifacts: { kind: "memory" },
+        plugins: [
+          {
+            name: "telegram-bridge",
+            options: {
+              publicBaseUrl: "https://bridge.example.test",
+              webhookSecretSigningKey: signingKey,
+              telegramApiBaseUrl: tgBase,
+              requestTimeoutMs: 2000,
+            },
+          },
+        ],
+      },
+    });
+    cleanups.push(async () => errSrv.close());
+    const errOrg = await errSrv.service.createOrg("tg-err-org");
+    const errMgrId = await errSrv.service.createActor(errOrg, "human", "err-mgr");
+    const errAgId = await errSrv.service.createActor(errOrg, "agent", "err-ag");
+    const errMgr: Principal = {
+      orgId: errOrg,
+      actorId: errMgrId,
+      actorType: "human",
+      provider: "test",
+      scopes: ["channel:create", "stream:read", "bridge:telegram:manage"],
     };
-    for (const [k, status] of [
-      ["decode", 500],
-      ["generic", 400],
-      ["nonerror", 500],
-    ] as const) {
-      errKind = k;
-      expect((await fetch(`${base}/setups`, { headers: { "x-principal": JSON.stringify(manager) } })).status).toBe(status);
-    }
-    srv.db.query = origDbQuery;
+    const errCh = await errSrv.service.createChannel(errMgr, "err-ch", "public");
+    await errSrv.db.query(
+      "INSERT INTO actors(id, org_id, type, display_name, created_at) VALUES (?,?,?,?,?)",
+      ["", errOrg, "human", "invalid-empty-id", nowIso],
+    );
+    await errSrv.db.query(
+      `INSERT INTO telegram_bridge_setups(
+         id, org_id, human_actor_id, channel_id, bot_token_encrypted, bot_id, bot_username,
+         status, bound_chat_id, bound_chat_type, auto_bind_on_first_message,
+         webhook_secret_salt, last_error, created_at, updated_at
+       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+      [
+        "setup_err",
+        errOrg,
+        "",
+        errCh,
+        encryptToken("1:err", deriveEncryptionKey(signingKey)),
+        "1",
+        "err_bot",
+        "active",
+        "999",
+        "private",
+        1,
+        "salt",
+        null,
+        nowIso,
+        nowIso,
+      ],
+    );
+
+    // Invalid human_actor_id on setup causes real ValidationError from assertCanReadStream (non-PermissionError rethrow)
+    await deliverOutboundTelegramEvent(
+      { orgId: errOrg, streamId: errCh, streamSeq: 1, type: "message.appended", payload: { messageId: "m1", actorId: errAgId }, createdAt: nowIso },
+      {
+        app: errSrv.app,
+        service: errSrv.service,
+        db: errSrv.db,
+        bus: errSrv.bus,
+        storage: errSrv.storage,
+        logger: () => {},
+        config: {},
+      },
+      { webhookSecretSigningKey: signingKey, telegramApiBaseUrl: tgBase, requestTimeoutMs: 2000 },
+    );
+
+    await errDb.close?.();
+
+    const closedRouteRes = await fetch(`${errSrv.address}/v1/bridges/telegram/setups`, {
+      headers: { "x-principal": JSON.stringify(errMgr) },
+    });
+    expect(closedRouteRes.status).toBe(500);
+    expect(await closedRouteRes.json()).toEqual({ error: "internal error", code: "ERROR" });
   });
 });

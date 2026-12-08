@@ -952,92 +952,88 @@ describe("ws.ts complete protocol and edge-case coverage", () => {
     await waitFrames(outConn.frames, (f) => f.type === "error" && f.code === "PERMISSION_DENIED");
 
     // Generic subscribe error (non-PermissionError/non-NotFoundError) + non-PermissionError revocation.
-    const httpSrv = createServer();
-    await new Promise<void>((r) => httpSrv.listen(0, "127.0.0.1", () => r()));
-    const { port: customPort } = httpSrv.address() as AddressInfo;
-    const customBus = new InProcessEventBus();
-    let failRead = false;
-    const customService = {
-      db: {
-        query: async () => ({ rows: [] }),
+    // Real server backed by an externally owned PGlite DB to exercise replay filtering, null streamSeq, and real closed-DB errors without mocks.
+    const errDb = await createPgliteDatabase();
+    const errSrv = await startServer({
+      port: 0,
+      db: errDb,
+      config: {
+        port: 0,
+        storage: { adapter: "pglite", path: "memory://" },
+        artifacts: { kind: "memory" },
+        plugins: ["websocket"],
       },
-      subscribe: async (_p: Principal, streamId: string) => {
-        if (streamId === "throw_err") {
-          throw new Error("db exploded");
-        }
-        if (streamId === "throw_str") {
-          throw "non-error";
-        }
-        return [
-          {
-            id: "ev_nd",
-            orgId: orgId,
-            streamId,
-            streamSeq: 1,
-            type: "grant.created",
-            actorId: adminId,
-            actorType: "human",
-            payload: {},
-            createdAt: new Date().toISOString(),
-          },
-          {
-            id: "ev_nullseq",
-            orgId: orgId,
-            streamId,
-            streamSeq: null,
-            type: "message.appended",
-            actorId: adminId,
-            actorType: "human",
-            payload: {},
-            createdAt: new Date().toISOString(),
-          },
-        ];
-      },
-      assertCanReadStream: async () => {
-        if (failRead) {
-          throw new Error("unexpected read failure");
-        }
-      },
-    };
-    const wsHandle = attachWebSocketServer(httpSrv, customService as never, customBus);
-    cleanups.push(async () => {
-      await wsHandle.close();
-      await new Promise<void>((r) => httpSrv.close(() => r()));
+      logger: () => {},
     });
-
-    const cConn = await connectWs(`ws://127.0.0.1:${customPort}/v1/ws`, {
-      "x-principal": JSON.stringify(admin),
-    });
-    cConn.ws.send(JSON.stringify({ type: "subscribe", streamId: "throw_err" }));
-    await waitFrames(cConn.frames, (f) => f.error === "db exploded");
-    cConn.ws.send(JSON.stringify({ type: "subscribe", streamId: "throw_str" }));
-    await waitFrames(cConn.frames, (f) => f.error === "unexpected error");
-
-    cConn.ws.send(JSON.stringify({ type: "subscribe", streamId: "live_rev" }));
-    await waitFrames(cConn.frames, (f) => f.type === "subscribed" && f.streamId === "live_rev");
-    failRead = true;
-    customBus.publish({
-      id: "ev_rev",
-      orgId: orgId,
-      streamId: "live_rev",
-      streamSeq: null,
-      type: "message.appended",
-      actorId: "admin",
+    cleanups.push(async () => errSrv.close());
+    const errOrg = await errSrv.service.createOrg("ws-err-org");
+    const errAdminId = await errSrv.service.createActor(errOrg, "human", "err-admin");
+    const errAdmin: Principal = {
+      orgId: errOrg,
+      actorId: errAdminId,
       actorType: "human",
-      payload: {},
-      createdAt: new Date().toISOString(),
+      provider: "test",
+      scopes: ["channel:create", "stream:read"],
+    };
+    const errCh = await errSrv.service.createChannel(errAdmin, "err-ch", "public");
+
+    // Real DB rows for a non-deliverable event (grant.created) and a deliverable event with null stream_seq
+    const nowIso = new Date().toISOString();
+    await errSrv.db.query(
+      `INSERT INTO events(id, org_id, stream_id, event_type, payload_json, stream_seq, created_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      ["ev_nd", errOrg, errCh, "grant.created", '{"tag":"nd"}', 1, nowIso],
+    );
+    await errSrv.db.query(
+      `INSERT INTO events(id, org_id, stream_id, event_type, payload_json, stream_seq, created_at)
+       VALUES (?,?,?,?,?,?,?)`,
+      ["ev_deliv", errOrg, errCh, "message.appended", '{"tag":"deliv"}', 2, nowIso],
+    );
+
+    const errPort = errSrv.port;
+    const cConn = await connectWs(`ws://127.0.0.1:${errPort}/v1/ws`, {
+      "x-principal": JSON.stringify(errAdmin),
     });
-    await waitFrames(cConn.frames, (f) => f.error === "subscription revoked");
+    cConn.ws.send(JSON.stringify({ type: "subscribe", streamId: errCh, streamType: "channel", fromSeq: 0 }));
+    await waitFrames(cConn.frames, (f) => f.type === "subscribed" && f.streamId === errCh);
+    expect(cConn.frames.some((f) => f.type === "event" && (f.event as { payload?: { tag?: string } }).payload?.tag === "deliv")).toBe(true);
+    expect(cConn.frames.some((f) => f.type === "event" && (f.event as { payload?: { tag?: string } }).payload?.tag === "nd")).toBe(false);
 
     // Send binary Buffer frame to cover Buffer path of rawDataToString.
     cConn.ws.send(Buffer.from(JSON.stringify({ type: "ping" })));
     await waitFrames(cConn.frames, (f) => f.type === "pong");
 
-    // Emit upgrade with undefined req.url to exercise `req.url ?? "/"` fallback.
+    // Closing the real DB triggers non-PermissionError revocation on live delivery and generic internal error on subscribe.
+    await errDb.close?.();
+    errSrv.bus.publish({
+      id: "ev_rev",
+      orgId: errOrg,
+      streamId: errCh,
+      streamSeq: null,
+      type: "message.appended",
+      actorId: errAdminId,
+      actorType: "human",
+      payload: {},
+      createdAt: nowIso,
+    });
+    await waitFrames(cConn.frames, (f) => f.error === "subscription revoked");
+
+    cConn.ws.send(JSON.stringify({ type: "subscribe", streamId: errCh, streamType: "channel" }));
+    await waitFrames(cConn.frames, (f) => f.error === "internal error");
+    cConn.ws.close();
+
+    // Standalone HTTP server for undefined req.url upgrade path
+    const httpSrv = createServer();
+    await new Promise<void>((r) => httpSrv.listen(0, "127.0.0.1", () => r()));
+    const wsHandle = attachWebSocketServer(httpSrv, srv.service, srv.bus);
+    cleanups.push(async () => {
+      await wsHandle.close();
+      await new Promise<void>((r) => httpSrv.close(() => r()));
+    });
     httpSrv.emit("upgrade", { url: undefined, headers: {} }, {}, Buffer.alloc(0));
 
     // Unit checks on exported ws helpers for all RawData, header array, and send error branches.
-    expect(rawDataToString("hello" as never)).toBe("hello");
+    expect(rawDataToString("hello" as unknown as Parameters<typeof rawDataToString>[0])).toBe("hello");
     expect(rawDataToString(Buffer.from("buf"))).toBe("buf");
     expect(rawDataToString([Buffer.from("a"), Buffer.from("b")])).toBe("ab");
     expect(rawDataToString(new TextEncoder().encode("abuf").buffer)).toBe("abuf");
@@ -1045,7 +1041,7 @@ describe("ws.ts complete protocol and edge-case coverage", () => {
     const hdrVal = JSON.stringify(admin);
     expect(
       extractPrincipal(
-        { headers: { "x-principal": [hdrVal] } } as never,
+        { headers: { "x-principal": [hdrVal] } } as Parameters<typeof extractPrincipal>[0],
         new URL("http://localhost/v1/ws"),
       )?.actorId,
     ).toBe(admin.actorId);
@@ -1053,41 +1049,35 @@ describe("ws.ts complete protocol and edge-case coverage", () => {
     // sendFrameSafe skips when socket is not OPEN, and cleans up + closes when ws.send throws.
     let cleaned = false;
     let closed = false;
-    sendFrameSafe(
-      {
-        readyState: 3,
-        OPEN: 1,
-        send: () => {
-          throw new Error("should not send");
-        },
-        close: () => {
-          closed = true;
-        },
-      } as never,
-      { type: "pong" },
-      () => {
-        cleaned = true;
+    const closedSocket: Parameters<typeof sendFrameSafe>[0] = {
+      readyState: 3,
+      OPEN: 1,
+      send: () => {
+        throw new Error("should not send");
       },
-    );
+      close: () => {
+        closed = true;
+      },
+    };
+    sendFrameSafe(closedSocket, { type: "pong" }, () => {
+      cleaned = true;
+    });
     expect(cleaned).toBe(false);
     expect(closed).toBe(false);
 
-    sendFrameSafe(
-      {
-        readyState: 1,
-        OPEN: 1,
-        send: () => {
-          throw new Error("socket send failed");
-        },
-        close: () => {
-          closed = true;
-        },
-      } as never,
-      { type: "pong" },
-      () => {
-        cleaned = true;
+    const throwingSocket: Parameters<typeof sendFrameSafe>[0] = {
+      readyState: 1,
+      OPEN: 1,
+      send: () => {
+        throw new Error("socket send failed");
       },
-    );
+      close: () => {
+        closed = true;
+      },
+    };
+    sendFrameSafe(throwingSocket, { type: "pong" }, () => {
+      cleaned = true;
+    });
     expect(cleaned).toBe(true);
     expect(closed).toBe(true);
 

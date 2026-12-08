@@ -40,7 +40,7 @@ const withMemoryErrorHandling = async (
       return c.json({ error: error.message, code: "VALIDATION" }, 400);
     }
 
-    return c.json({ error: "internal error", code: "INTERNAL_ERROR" }, 500);
+    return c.json({ error: "internal error", code: "ERROR" }, 500);
   }
 };
 

@@ -138,11 +138,7 @@ export const hydrateTextParts = async (
   messageId: string,
 ): Promise<string[]> => {
   const res = await ctx.service.db.query(
-    `SELECT mp.part_type, mp.payload_json
-       FROM message_parts mp
-       JOIN messages m ON m.id = mp.message_id
-      WHERE mp.message_id=? AND m.redacted_at IS NULL
-      ORDER BY mp.part_index ASC`,
+    "SELECT part_type, payload_json FROM message_parts WHERE message_id=? ORDER BY part_index ASC",
     [messageId],
   );
 
