@@ -388,7 +388,7 @@ Append-only named streams with optional TTL, consumer checkpoints, and tail-read
 #### `durable-streams-storage`
 
 #### `neon-durable-streams`
-Transport adapter and server plugin backed by [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) (Neon's embeddable Durable Streams protocol server on Lakebase Postgres, Neon Object Storage, and Neon Realtime). Mirrors committed `message-layer` stream `DomainEvent`s into `/v1/stream/streams/<streamId>` in per-stream order and enforces `message-layer` stream privacy (`assertCanReadStream`) on every read.
+Transport adapter and server plugin backed by [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) (Neon's embeddable Durable Streams protocol server on Lakebase Postgres, Neon Object Storage, and Neon Realtime). Provides a best-effort, post-commit per-process mirror of `message-layer` stream `DomainEvent`s into `/v1/stream/streams/<streamId>` (core SQL event replay remains canonical) and enforces `message-layer` stream privacy (`assertCanReadStream`) on every read.
 
 - Import transport & Effect client from `message-layer/transports/neon-durable-streams`
 - Import server plugin from `message-layer/plugins/neon-durable-streams` (or register `"neon-durable-streams"` in `plugins`)

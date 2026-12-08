@@ -12,8 +12,9 @@ import type {
   SubscriptionOptions,
 } from "@neon/durable-streams";
 import { migrate } from "@neon/durable-streams/migrations";
-import { Context, Effect, Layer } from "effect";
+import { Effect } from "effect";
 import type { Pool } from "pg";
+import { NotFoundError, PermissionError } from "../../core/errors.js";
 import type { MessageLayer } from "../../core/facade.js";
 import type { Principal } from "../../core/schemas.js";
 import type { DomainEvent } from "../../core/types.js";
@@ -67,11 +68,6 @@ export type NeonDurableStreamsTransport = {
   readonly inspectHealth: () => Promise<NeonDurableStreamsHealth>;
   readonly close: (options?: { readonly deadlineMs?: number }) => Promise<void>;
 };
-
-export class NeonDurableStreamsConfigService extends Context.Service<
-  NeonDurableStreamsConfigService,
-  NeonDurableStreamsTransportOptions
->()("message-layer/transports/neon-durable-streams/adapter/NeonDurableStreamsConfigService") {}
 
 const isWriteOperation = (operation: AuthorizationContext["operation"]): boolean =>
   operation === "create" || operation === "append" || operation === "delete";
@@ -139,8 +135,12 @@ const createAuthHooks = (
         await options.service.assertCanReadStream(principal, parsed.streamId);
 
         return true;
-      } catch {
-        return false;
+      } catch (error) {
+        if (error instanceof PermissionError || error instanceof NotFoundError) {
+          return false;
+        }
+
+        throw error;
       }
     },
   };
@@ -166,6 +166,10 @@ export const createNeonDurableStreamsTransport = (
   const basePath = normalizeBasePath(options.basePath);
   const internalRequests = new WeakMap<Request, string>();
 
+  const defaultOnError: ServerOptions["onError"] = (error) => {
+    options.logger?.(`[neon-durable-streams] ${toTransportErrorMessage(error)}`);
+  };
+
   const server: DurableStreamsServer = createDurableStreams({
     postgres: {
       pool: options.pool,
@@ -179,7 +183,7 @@ export const createNeonDurableStreamsTransport = (
     live: options.live,
     subscriptions: options.subscriptions,
     onEvent: options.onEvent,
-    onError: options.onError,
+    onError: options.onError ?? defaultOnError,
     auth: createAuthHooks(options, internalRequests),
   });
 
@@ -208,44 +212,12 @@ export const createNeonDurableStreamsTransport = (
       }
 
       unsubscribe?.();
-      await mirrorer.flush();
-      await server.close(closeOptions);
+
+      try {
+        await mirrorer.flush();
+      } finally {
+        await server.close(closeOptions);
+      }
     },
   };
 };
-
-export const createNeonDurableStreamsTransportEffect = (
-  options: NeonDurableStreamsTransportOptions,
-): Effect.Effect<NeonDurableStreamsTransport, DurableStreamTransportError> =>
-  Effect.try({
-    try: () => createNeonDurableStreamsTransport(options),
-    catch: (cause) =>
-      DurableStreamTransportError.make({
-        operation: "createTransport",
-        message: toTransportErrorMessage(cause),
-        cause,
-      }),
-  });
-
-export class NeonDurableStreamsTransportService extends Context.Service<
-  NeonDurableStreamsTransportService,
-  NeonDurableStreamsTransport
->()("message-layer/transports/neon-durable-streams/adapter/NeonDurableStreamsTransportService") {
-  static readonly make = Effect.gen(function* () {
-    const options = yield* NeonDurableStreamsConfigService;
-
-    return yield* Effect.acquireRelease(
-      createNeonDurableStreamsTransportEffect(options),
-      (transport) => Effect.promise(async () => transport.close()),
-    );
-  });
-
-  static readonly layer = Layer.effect(this, this.make);
-}
-
-export const NeonDurableStreamsTransportLive = (
-  options: NeonDurableStreamsTransportOptions,
-): Layer.Layer<NeonDurableStreamsTransportService, DurableStreamTransportError> =>
-  NeonDurableStreamsTransportService.layer.pipe(
-    Layer.provide(Layer.succeed(NeonDurableStreamsConfigService, options)),
-  );

@@ -7,6 +7,7 @@ import {
   createNeonDurableStreamsTransport,
   matchesBasePath,
   normalizeBasePath,
+  toTransportErrorMessage,
 } from "../transports/neon-durable-streams.js";
 import type { NeonDurableStreamsTransport } from "../transports/neon-durable-streams.js";
 
@@ -64,6 +65,7 @@ const resolvePluginPool = (
 const buildMountWrapper = (
   basePath: string,
   activeTransport: NeonDurableStreamsTransport,
+  logger: (message: string) => void,
 ): FetchWrapper => {
   const healthPath = `${basePath}/_health`;
 
@@ -75,7 +77,9 @@ const buildMountWrapper = (
         const health = await activeTransport.inspectHealth();
 
         return Response.json(health, { status: 200 });
-      } catch {
+      } catch (error) {
+        logger(`[neon-durable-streams] health check failed: ${toTransportErrorMessage(error)}`);
+
         return Response.json({ ready: false }, { status: 503 });
       }
     }
@@ -125,22 +129,29 @@ export const neonDurableStreamsPlugin = (
     setup: async (ctx) => {
       const { pool, managedPool: ownedPool } = resolvePluginPool(options, ctx);
 
-      managedPool = ownedPool;
+      try {
+        if (autoMigrate) {
+          await migrate(pool, {
+            schema: options?.schema,
+            environmentId: options?.environmentId,
+            storageIdentity: options?.storage?.objects.identity,
+          });
+        }
 
-      if (autoMigrate) {
-        await migrate(pool, {
-          schema: options?.schema,
-          environmentId: options?.environmentId,
-          storageIdentity: options?.storage?.objects.identity,
-        });
+        const activeTransport = createNeonDurableStreamsTransport(
+          buildTransportOptions(pool, basePath, ctx, options),
+        );
+
+        managedPool = ownedPool;
+        transport = activeTransport;
+        ctx.wrapFetch(buildMountWrapper(basePath, activeTransport, ctx.logger));
+      } catch (error) {
+        if (ownedPool !== null) {
+          await ownedPool.end();
+        }
+
+        throw error;
       }
-
-      const activeTransport = createNeonDurableStreamsTransport(
-        buildTransportOptions(pool, basePath, ctx, options),
-      );
-
-      transport = activeTransport;
-      ctx.wrapFetch(buildMountWrapper(basePath, activeTransport));
     },
     dispose: async () => {
       const currentTransport = transport;

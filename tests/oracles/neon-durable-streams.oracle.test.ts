@@ -14,13 +14,13 @@ import type { Principal } from "../../src/types.js";
 import { startLocalPostgresServer } from "../helpers/pg-wire-pglite.js";
 
 type Op =
-  | { readonly kind: "append"; readonly channel: "pub" | "priv"; readonly text: string }
+  | { readonly kind: "appendBatch"; readonly channel: "pub" | "priv"; readonly texts: readonly string[] }
   | { readonly kind: "read"; readonly actor: "alice" | "bob" | "outsider"; readonly channel: "pub" | "priv" }
   | { readonly kind: "addBobToPriv" }
   | { readonly kind: "removeBobFromPriv" };
 
 describe("Oracle: neon-durable-streams ordering, resumability, and privacy invariants", () => {
-  it("preserves exact per-stream event order, offset resumability, and dynamic privacy across randomized sequences", async () => {
+  it("preserves exact per-stream event order under concurrent appends, offset resumability, and dynamic privacy", async () => {
     const pgServer = await startLocalPostgresServer();
     // PGlite is single-session; max: 1 serializes concurrent pg.Pool transactions cleanly.
     const pool = new Pool({ connectionString: pgServer.connectionString, max: 1 });
@@ -35,9 +35,12 @@ describe("Oracle: neon-durable-streams ordering, resumability, and privacy invar
           fc.array(
             fc.oneof(
               fc.record({
-                kind: fc.constant("append" as const),
+                kind: fc.constant("appendBatch" as const),
                 channel: fc.constantFrom("pub" as const, "priv" as const),
-                text: fc.string({ minLength: 1, maxLength: 24 }),
+                texts: fc.array(fc.string({ minLength: 1, maxLength: 16 }), {
+                  minLength: 1,
+                  maxLength: 3,
+                }),
               }),
               fc.record({
                 kind: fc.constant("read" as const),
@@ -47,7 +50,7 @@ describe("Oracle: neon-durable-streams ordering, resumability, and privacy invar
               fc.constant({ kind: "addBobToPriv" as const }),
               fc.constant({ kind: "removeBobFromPriv" as const }),
             ),
-            { minLength: 4, maxLength: 14 },
+            { minLength: 4, maxLength: 12 },
           ),
           async (ops: readonly Op[]) => {
             const db = await createPostgresDatabaseFromPool(pool, {
@@ -92,8 +95,6 @@ describe("Oracle: neon-durable-streams ordering, resumability, and privacy invar
                 priv: await service.createChannel(principals.alice, "priv", "private"),
               };
 
-              await transport.flush();
-
               const clients = {
                 alice: createNeonDurableStreamsClient({
                   baseUrl: "http://oracle.local",
@@ -112,7 +113,6 @@ describe("Oracle: neon-durable-streams ordering, resumability, and privacy invar
                 }),
               };
 
-              // Reference model state
               const expectedCounts = { pub: 0, priv: 0 };
               const savedOffsets: Record<"pub" | "priv", string | undefined> = {
                 pub: undefined,
@@ -120,23 +120,29 @@ describe("Oracle: neon-durable-streams ordering, resumability, and privacy invar
               };
               const seenSeqs: Record<"pub" | "priv", number[]> = { pub: [], priv: [] };
               let bobInPriv = false;
-
               let opIndex = 0;
 
               for (const op of ops) {
                 opIndex += 1;
 
-                if (op.kind === "append") {
-                  const res = await service.appendMessage(principals.alice, {
-                    streamType: "channel",
-                    streamId: channels[op.channel],
-                    idempotencyKey: `oracle-${opIndex}`,
-                    parts: [{ type: "text", payload: { text: op.text } }],
-                  });
+                if (op.kind === "appendBatch") {
+                  // Append batch without flushing between calls so the per-stream mirror queue accumulates concurrent work.
+                  const results = await Promise.all(
+                    op.texts.map((text, idx) =>
+                      service.appendMessage(principals.alice, {
+                        streamType: "channel",
+                        streamId: channels[op.channel],
+                        idempotencyKey: `oracle-${opIndex}-${idx}`,
+                        parts: [{ type: "text", payload: { text } }],
+                      }),
+                    ),
+                  );
 
-                  expect(res.messageId).toBeTruthy();
-                  expectedCounts[op.channel] += 1;
-                  await transport.flush();
+                  for (const res of results) {
+                    expect(res.messageId).toBeTruthy();
+                  }
+
+                  expectedCounts[op.channel] += op.texts.length;
                 } else if (op.kind === "addBobToPriv") {
                   await service.addChannelMember(principals.alice, channels.priv, bobId);
                   bobInPriv = true;
@@ -144,6 +150,8 @@ describe("Oracle: neon-durable-streams ordering, resumability, and privacy invar
                   await service.removeChannelMember(principals.alice, channels.priv, bobId);
                   bobInPriv = false;
                 } else {
+                  await transport.flush();
+
                   const streamId = channels[op.channel];
                   const canRead =
                     op.actor === "alice" ||

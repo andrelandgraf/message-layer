@@ -1,6 +1,7 @@
 import type { DurableStreamsServer } from "@neon/durable-streams";
 import type { DomainEvent } from "../../core/types.js";
-import { resolveMirrorAction, toDurableStreamPath } from "./protocol.js";
+import { toTransportErrorMessage } from "./errors.js";
+import { resolveMirrorActions, toDurableStreamPath } from "./protocol.js";
 import type { MirrorAction } from "./protocol.js";
 
 export const INTERNAL_MIRROR_SUBJECT = "__message_layer_internal_mirror__";
@@ -83,6 +84,20 @@ const ensureDurableStream = async (
   return true;
 };
 
+const postEventFrame = async (
+  deps: MirrorDependencies,
+  target: MirrorRequestTarget,
+  body: string,
+): Promise<Response> => {
+  const request = createInternalRequest(deps, target.orgId, target.url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body,
+  });
+
+  return deps.server.fetch(request);
+};
+
 const mirrorAppendEvent = async (
   deps: MirrorDependencies,
   ensuredStreams: Set<string>,
@@ -95,18 +110,38 @@ const mirrorAppendEvent = async (
     return;
   }
 
-  const request = createInternalRequest(deps, target.orgId, target.url, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(event),
-  });
+  const body = JSON.stringify(event);
+  let appendResponse = await postEventFrame(deps, target, body);
 
-  const appendResponse = await deps.server.fetch(request);
+  if (appendResponse.status === 404) {
+    // Stream was removed out-of-band while cached; recreate and retry once so the event is not dropped.
+    ensuredStreams.delete(target.cacheKey);
+
+    if (!(await ensureDurableStream(deps, ensuredStreams, target))) {
+      return;
+    }
+
+    appendResponse = await postEventFrame(deps, target, body);
+  }
 
   if (appendResponse.status !== 200 && appendResponse.status !== 204) {
     ensuredStreams.delete(target.cacheKey);
     deps.logger?.(
       `[neon-durable-streams] append ${target.streamPath} returned unexpected status ${appendResponse.status}`,
+    );
+  }
+};
+
+const runActionSafely = async (
+  streamId: string,
+  logger: ((message: string) => void) | undefined,
+  work: () => Promise<void>,
+): Promise<void> => {
+  try {
+    await work();
+  } catch (error) {
+    logger?.(
+      `[neon-durable-streams] mirror failed for ${streamId}: ${toTransportErrorMessage(error)}`,
     );
   }
 };
@@ -136,17 +171,13 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
     await mirrorAppendEvent(deps, ensuredStreams, target, event);
   };
 
-  const enqueueMirror = async (event: DomainEvent): Promise<void> => {
-    const action = resolveMirrorAction(event);
-
-    if (action === null || closed) {
-      return;
-    }
-
+  const enqueueAction = async (action: MirrorAction, event: DomainEvent): Promise<void> => {
     const queueKey = `${event.orgId}:${action.streamId}`;
     const previous = streamQueues.get(queueKey) ?? Promise.resolve();
 
-    const next = previous.then(async () => executeMirrorAction(action, event));
+    const next = previous.then(async () =>
+      runActionSafely(action.streamId, deps.logger, async () => executeMirrorAction(action, event)),
+    );
 
     const tracked = next.finally(() => {
       if (streamQueues.get(queueKey) === tracked) {
@@ -157,6 +188,20 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
     streamQueues.set(queueKey, tracked);
 
     await tracked;
+  };
+
+  const enqueueMirror = async (event: DomainEvent): Promise<void> => {
+    if (closed) {
+      return;
+    }
+
+    const actions = resolveMirrorActions(event);
+
+    if (actions.length === 0) {
+      return;
+    }
+
+    await Promise.all(actions.map(async (action) => enqueueAction(action, event)));
   };
 
   return {

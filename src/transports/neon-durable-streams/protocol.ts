@@ -77,22 +77,32 @@ export type MirrorAction =
   | { readonly kind: "append"; readonly streamId: string }
   | { readonly kind: "delete"; readonly streamId: string };
 
-export const resolveMirrorAction = (event: DomainEvent): MirrorAction | null => {
+export const resolveMirrorActions = (event: DomainEvent): readonly MirrorAction[] => {
   if (event.type === "audit.logged" && event.payload.kind === "channel.deleted") {
-    const { channelId } = event.payload;
+    const { channelId, threadIds } = event.payload;
 
-    if (Predicate.isString(channelId) && isValidStreamId(channelId)) {
-      return { kind: "delete", streamId: channelId };
-    }
+    const channelActions: readonly MirrorAction[] =
+      Predicate.isString(channelId) && isValidStreamId(channelId)
+        ? [{ kind: "delete", streamId: channelId }]
+        : [];
 
-    return null;
+    const threadActions: readonly MirrorAction[] = Array.isArray(threadIds)
+      ? threadIds
+          .filter(
+            (threadId): threadId is string =>
+              Predicate.isString(threadId) && isValidStreamId(threadId),
+          )
+          .map((streamId): MirrorAction => ({ kind: "delete", streamId }))
+      : [];
+
+    return [...channelActions, ...threadActions];
   }
 
   if (event.streamId !== null && isValidStreamId(event.streamId)) {
-    return { kind: "append", streamId: event.streamId };
+    return [{ kind: "append", streamId: event.streamId }];
   }
 
-  return null;
+  return [];
 };
 
 export const decodeDomainEventFrames = (

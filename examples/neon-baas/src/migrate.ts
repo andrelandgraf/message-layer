@@ -1,7 +1,18 @@
 import { createS3ChunkStorage } from "@neon/durable-streams/s3";
 import { Effect } from "effect";
-import { createPostgresDatabaseFromPool, migrateNeonDurableStreams } from "message-layer";
+import { createPostgresDatabaseFromPool } from "message-layer";
+import { migrateNeonDurableStreams } from "message-layer/transports/neon-durable-streams";
 import { Pool } from "pg";
+
+const IDENTITY_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS neon_auth_identities (
+  org_id TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (org_id, subject)
+);
+`;
 
 const main = async (): Promise<void> => {
   const connectionString =
@@ -41,6 +52,7 @@ const main = async (): Promise<void> => {
       initializeSchema: true,
     });
 
+    await db.query(IDENTITY_TABLE_SQL);
     await db.close?.();
 
     const applied = await Effect.runPromise(

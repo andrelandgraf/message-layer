@@ -8,26 +8,39 @@ import {
   InProcessEventBus,
   LocalFileSystemStorageAdapter,
   MessageLayer,
+  NotFoundError,
+  PermissionError,
   createApp,
-  createNeonDurableStreamsTransport,
   createPostgresDatabaseFromPool,
+} from "message-layer";
+import type { Principal, SqlDatabase, StorageAdapter } from "message-layer";
+import { S3StorageAdapter } from "message-layer/storage/s3";
+import {
+  createNeonDurableStreamsTransport,
   matchesBasePath,
   migrateNeonDurableStreams,
   normalizeBasePath,
-} from "message-layer";
-import type {
-  NeonDurableStreamsTransport,
-  Principal,
-  SqlDatabase,
-  StorageAdapter,
-} from "message-layer";
-import { S3StorageAdapter } from "message-layer/storage/s3";
+  toTransportErrorMessage,
+} from "message-layer/transports/neon-durable-streams";
+import type { NeonDurableStreamsTransport } from "message-layer/transports/neon-durable-streams";
 import type { Pool } from "pg";
 import { createNeonAuthVerifier } from "./auth.js";
 
+const IDENTITY_TABLE_SQL = `
+CREATE TABLE IF NOT EXISTS neon_auth_identities (
+  org_id TEXT NOT NULL,
+  subject TEXT NOT NULL,
+  actor_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (org_id, subject)
+);
+`;
+
 const SealRequestSchema = Schema.Struct({
   streamId: Schema.String,
-  limit: Schema.optional(Schema.Finite.pipe(Schema.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 200 })))),
+  limit: Schema.optional(
+    Schema.Finite.pipe(Schema.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 200 }))),
+  ),
 });
 
 export type NeonBaasAppOptions = {
@@ -42,10 +55,13 @@ export type NeonBaasAppOptions = {
   readonly auth?: {
     readonly jwksUrl: string;
     readonly issuer?: string;
+    readonly audience?: string;
     readonly defaultOrgId?: string;
+    readonly refreshCooldownMs?: number;
     readonly fetch?: (url: string) => Promise<Response>;
   };
   readonly allowHeaderPrincipalFallback?: boolean;
+  readonly allowNeonTriggerDelivery?: boolean;
   readonly objectStorage?: {
     readonly endpoint: string;
     readonly region: string;
@@ -154,6 +170,55 @@ const createAppStorage = (options: NeonBaasAppOptions): StorageAdapter => {
   );
 };
 
+const resolveOrProvisionActorId = async (
+  db: SqlDatabase,
+  service: MessageLayer,
+  orgId: string,
+  subject: string,
+  displayName: string,
+): Promise<string> => {
+  // Fast path: subject is already a known message-layer actor in this org.
+  const directActor = await db.query(
+    "SELECT id FROM actors WHERE org_id = ? AND id = ?",
+    [orgId, subject],
+  );
+
+  if (directActor.rows.length > 0) {
+    return subject;
+  }
+
+  // Mapped path: Neon Auth subject mapped to a provisioned message-layer actor.
+  const existing = await db.query(
+    "SELECT actor_id FROM neon_auth_identities WHERE org_id = ? AND subject = ?",
+    [orgId, subject],
+  );
+
+  const mapped = existing.rows[0]?.actor_id;
+
+  if (typeof mapped === "string" && mapped.length > 0) {
+    return mapped;
+  }
+
+  // Provision a human actor for this Neon Auth user and record the mapping idempotently.
+  const newActorId = await service.createActor(orgId, "human", displayName);
+
+  await db.query(
+    `INSERT INTO neon_auth_identities (org_id, subject, actor_id, created_at)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT (org_id, subject) DO NOTHING`,
+    [orgId, subject, newActorId, new Date().toISOString()],
+  );
+
+  const resolved = await db.query(
+    "SELECT actor_id FROM neon_auth_identities WHERE org_id = ? AND subject = ?",
+    [orgId, subject],
+  );
+
+  const finalId = resolved.rows[0]?.actor_id;
+
+  return typeof finalId === "string" && finalId.length > 0 ? finalId : newActorId;
+};
+
 export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<NeonBaasApp> => {
   const logger = options.logger ?? (() => undefined);
   const databaseName = options.databaseName ?? "neondb";
@@ -163,6 +228,10 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
     closePool: false,
     initializeSchema: options.initializeSchema ?? true,
   });
+
+  if (options.initializeSchema ?? true) {
+    await db.query(IDENTITY_TABLE_SQL);
+  }
 
   const bus = new InProcessEventBus(logger);
   const storage = createAppStorage(options);
@@ -193,6 +262,9 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
           url: options.realtime.url,
           secret: options.realtime.secret,
           db: databaseName,
+          onError: (error) => {
+            logger(`[neon-realtime] ${toTransportErrorMessage(error)}`);
+          },
         })
       : undefined;
 
@@ -219,10 +291,23 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
 
   const authenticatePrincipal = async (request: Request): Promise<Principal | null> => {
     if (authVerifier !== null) {
-      const verified = await authVerifier.authenticateRequest(request);
+      const identity = await authVerifier.verifyRequest(request);
 
-      if (verified !== null) {
-        return verified;
+      if (identity !== null) {
+        const actorId = await resolveOrProvisionActorId(
+          db,
+          service,
+          identity.orgId,
+          identity.subject,
+          identity.displayName,
+        );
+
+        return {
+          actorId,
+          orgId: identity.orgId,
+          scopes: [...identity.scopes],
+          provider: "neon-auth",
+        };
       }
     }
 
@@ -245,6 +330,9 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
     live: notifier === undefined ? undefined : { notifier },
     authenticatePrincipal,
     logger,
+    onError: (error) => {
+      logger(`[neon-durable-streams] ${toTransportErrorMessage(error)}`);
+    },
   });
 
   const handleRealtimeSeal = async (request: Request, principal: Principal): Promise<Response> => {
@@ -260,7 +348,12 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
 
     if (Result.isFailure(decoded)) {
       return Response.json(
-        { error: { code: "validation_error", message: "streamId (and optional integer limit 1..200) required" } },
+        {
+          error: {
+            code: "validation_error",
+            message: "streamId (and optional integer limit 1..200) required",
+          },
+        },
         { status: 400 },
       );
     }
@@ -270,10 +363,19 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
 
     try {
       await service.assertCanReadStream(principal, streamId);
-    } catch {
+    } catch (error) {
+      if (error instanceof PermissionError || error instanceof NotFoundError) {
+        return Response.json(
+          { error: { code: "forbidden", message: "caller cannot read stream" } },
+          { status: 403 },
+        );
+      }
+
+      logger(`[neon-realtime] seal authorization failed: ${toTransportErrorMessage(error)}`);
+
       return Response.json(
-        { error: { code: "forbidden", message: "caller cannot read stream" } },
-        { status: 403 },
+        { error: { code: "internal_error", message: "failed to authorize stream" } },
+        { status: 500 },
       );
     }
 
@@ -291,16 +393,23 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
   };
 
   const handleMaintenance = async (request: Request): Promise<Response> => {
-    const triggerCheck = await parseTriggerDelivery(request.clone());
-
     const authorizedBySecret =
       options.cronSecret !== undefined &&
       options.cronSecret.length > 0 &&
       constantTimeBearerEquals(options.cronSecret, request.headers.get("authorization"));
 
-    if (!triggerCheck.ok && !authorizedBySecret) {
+    const authorizedByTrigger =
+      (options.allowNeonTriggerDelivery ?? false) &&
+      (await parseTriggerDelivery(request.clone())).ok;
+
+    if (!authorizedBySecret && !authorizedByTrigger) {
       return Response.json(
-        { error: { code: "unauthorized", message: "invalid trigger delivery or maintenance secret" } },
+        {
+          error: {
+            code: "unauthorized",
+            message: "invalid trigger delivery or maintenance secret",
+          },
+        },
         { status: 401 },
       );
     }
@@ -324,6 +433,28 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
     return httpApp.fetch(forwarded);
   };
 
+  const authenticateOrRespond = async (request: Request): Promise<Principal | Response> => {
+    try {
+      const principal = await authenticatePrincipal(request);
+
+      if (principal === null) {
+        return Response.json(
+          { error: { code: "unauthorized", message: "missing or invalid bearer token" } },
+          { status: 401 },
+        );
+      }
+
+      return principal;
+    } catch (error) {
+      logger(`[neon-auth] authentication failed: ${toTransportErrorMessage(error)}`);
+
+      return Response.json(
+        { error: { code: "auth_unavailable", message: "authentication backend unavailable" } },
+        { status: 503 },
+      );
+    }
+  };
+
   const fetch = async (request: Request): Promise<Response> => {
     const { pathname } = new URL(request.url);
 
@@ -339,12 +470,14 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
               durableStreams: streamsHealth,
               objectStorage: options.objectStorage !== undefined ? "neon-s3" : "local",
               realtime: realtimeSealer !== null,
-              auth: authVerifier !== null ? "neon-auth-jwks" : "header-fallback",
+              auth: authVerifier !== null ? "neon-auth-jwks" : "disabled",
             },
           },
           { status: 200 },
         );
-      } catch {
+      } catch (error) {
+        logger(`[neon-baas] health check failed: ${toTransportErrorMessage(error)}`);
+
         return Response.json({ ok: false }, { status: 503 });
       }
     }
@@ -358,29 +491,23 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
     }
 
     if (pathname === "/v1/realtime/seal" && request.method === "POST") {
-      const principal = await authenticatePrincipal(request);
+      const principalOrResponse = await authenticateOrRespond(request);
 
-      if (principal === null) {
-        return Response.json(
-          { error: { code: "unauthorized", message: "missing or invalid bearer token" } },
-          { status: 401 },
-        );
+      if (principalOrResponse instanceof Response) {
+        return principalOrResponse;
       }
 
-      return handleRealtimeSeal(request, principal);
+      return handleRealtimeSeal(request, principalOrResponse);
     }
 
     if (pathname.startsWith("/v1/")) {
-      const principal = await authenticatePrincipal(request);
+      const principalOrResponse = await authenticateOrRespond(request);
 
-      if (principal === null) {
-        return Response.json(
-          { error: { code: "unauthorized", message: "missing or invalid bearer token" } },
-          { status: 401 },
-        );
+      if (principalOrResponse instanceof Response) {
+        return principalOrResponse;
       }
 
-      return forwardWithPrincipal(request, principal);
+      return forwardWithPrincipal(request, principalOrResponse);
     }
 
     return httpApp.fetch(request);

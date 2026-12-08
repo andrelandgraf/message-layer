@@ -12,19 +12,17 @@ import { createPostgresDatabaseFromPool } from "../src/storage/postgres.js";
 import {
   DEFAULT_NEON_DURABLE_STREAMS_BASE_PATH,
   DurableStreamTransportError,
-  NeonDurableStreamsTransportLive,
-  NeonDurableStreamsTransportService,
   createNeonDurableStreamsClient,
   createNeonDurableStreamsTransport,
-  createNeonDurableStreamsTransportEffect,
   decodeDomainEventFrames,
   isValidStreamId,
   matchesBasePath,
   migrateNeonDurableStreams,
   normalizeBasePath,
   parseDurableStreamPath,
-  resolveMirrorAction,
+  resolveMirrorActions,
   toDurableStreamPath,
+  toTransportErrorMessage,
 } from "../src/transports/neon-durable-streams.js";
 import type { DomainEvent, Principal } from "../src/types.js";
 import { startLocalPostgresServer } from "./helpers/pg-wire-pglite.js";
@@ -78,9 +76,12 @@ describe("neon-durable-streams protocol helpers", () => {
     expect(matchesBasePath("/v1/stream", "/v1/stream")).toBe(true);
     expect(matchesBasePath("/v1/stream/streams/ch_1", "/v1/stream")).toBe(true);
     expect(matchesBasePath("/v1/streams", "/v1/stream")).toBe(false);
+
+    expect(toTransportErrorMessage(new Error("boom"))).toBe("boom");
+    expect(toTransportErrorMessage("raw-cause")).toBe("raw-cause");
   });
 
-  it("resolves mirror actions and decodes domain event frames", () => {
+  it("resolves mirror actions (including thread deletions) and decodes domain event frames", () => {
     const appendEvent: DomainEvent = {
       type: "message.appended",
       payload: { messageId: "m1" },
@@ -92,7 +93,7 @@ describe("neon-durable-streams protocol helpers", () => {
 
     const deleteEvent: DomainEvent = {
       type: "audit.logged",
-      payload: { kind: "channel.deleted", channelId: "ch_1" },
+      payload: { kind: "channel.deleted", channelId: "ch_1", threadIds: ["th_1", "../skip", "th_2"] },
       orgId: "org_1",
       streamId: null,
       streamSeq: null,
@@ -117,10 +118,14 @@ describe("neon-durable-streams protocol helpers", () => {
       createdAt: "2026-12-07T00:00:00.000Z",
     };
 
-    expect(resolveMirrorAction(appendEvent)).toEqual({ kind: "append", streamId: "ch_1" });
-    expect(resolveMirrorAction(deleteEvent)).toEqual({ kind: "delete", streamId: "ch_1" });
-    expect(resolveMirrorAction(invalidDeleteEvent)).toBeNull();
-    expect(resolveMirrorAction(orgEvent)).toBeNull();
+    expect(resolveMirrorActions(appendEvent)).toEqual([{ kind: "append", streamId: "ch_1" }]);
+    expect(resolveMirrorActions(deleteEvent)).toEqual([
+      { kind: "delete", streamId: "ch_1" },
+      { kind: "delete", streamId: "th_1" },
+      { kind: "delete", streamId: "th_2" },
+    ]);
+    expect(resolveMirrorActions(invalidDeleteEvent)).toEqual([]);
+    expect(resolveMirrorActions(orgEvent)).toEqual([]);
 
     expect(decodeDomainEventFrames("   ")).toEqual({ ok: true, events: [] });
     expect(decodeDomainEventFrames(JSON.stringify([appendEvent]))).toEqual({
@@ -201,7 +206,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     expect(ownedPool.ended).toBe(true);
   });
 
-  it("mirrors domain events, enforces privacy, blocks spoofed mirror headers, and supports resumable replay", async () => {
+  it("mirrors channel and thread events, enforces privacy, blocks spoofed mirror subject, and deletes thread streams on channel deletion", async () => {
     const { pool } = await createPostgresFixture();
     const db = await createPostgresDatabaseFromPool(pool, { closePool: false });
     const bus = new InProcessEventBus();
@@ -237,18 +242,29 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       const pubCh = await service.createChannel(aliceP, "general", "public");
       const privCh = await service.createChannel(aliceP, "secret", "private");
 
-      await service.appendMessage(aliceP, {
+      const rootMsg = await service.appendMessage(aliceP, {
         streamType: "channel",
         streamId: pubCh,
         idempotencyKey: "k-1",
         parts: [{ type: "text", payload: { text: "msg-1" } }],
       });
+
       await service.appendMessage(aliceP, {
         streamType: "channel",
         streamId: pubCh,
         idempotencyKey: "k-2",
         parts: [{ type: "text", payload: { text: "msg-2" } }],
       });
+
+      const threadId = await service.createThread(aliceP, pubCh, rootMsg.messageId, "public");
+
+      await service.appendMessage(aliceP, {
+        streamType: "thread",
+        streamId: threadId,
+        idempotencyKey: "k-thread-1",
+        parts: [{ type: "text", payload: { text: "thread-reply" } }],
+      });
+
       await service.appendMessage(aliceP, {
         streamType: "channel",
         streamId: privCh,
@@ -270,6 +286,10 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       expect(head.nextOffset).toBeTruthy();
       expect(head.contentType).toContain("application/json");
 
+      const threadHead = await Effect.runPromise(aliceClient.head(threadId));
+
+      expect(threadHead.exists).toBe(true);
+
       // Nonexistent stream IDs return 403 (preventing private-channel enumeration).
       const missingHeadExit = await Effect.runPromiseExit(aliceClient.head("ch_missing"));
 
@@ -281,7 +301,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       expect(replay.events.filter((e) => e.type === "message.appended")).toHaveLength(2);
       expect(replay.events[0]?.type).toBe("channel.created");
 
-      // Resuming from saved offset returns no duplicate frames.
       const tail = await Effect.runPromise(
         aliceClient.readEvents(pubCh, { offset: replay.nextOffset ?? undefined }),
       );
@@ -296,9 +315,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         headers: principalHeaders(bobP),
       });
 
-      const bobExit = await Effect.runPromiseExit(bobClient.readEvents(privCh));
-
-      expect(Exit.isFailure(bobExit)).toBe(true);
+      expect(Exit.isFailure(await Effect.runPromiseExit(bobClient.readEvents(privCh)))).toBe(true);
 
       const outsiderClient = createNeonDurableStreamsClient({
         baseUrl: "http://localhost",
@@ -306,28 +323,27 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         headers: principalHeaders(outsiderP),
       });
 
-      const outsiderExit = await Effect.runPromiseExit(outsiderClient.readEvents(pubCh));
-
-      expect(Exit.isFailure(outsiderExit)).toBe(true);
+      expect(Exit.isFailure(await Effect.runPromiseExit(outsiderClient.readEvents(pubCh)))).toBe(
+        true,
+      );
 
       // External writes are rejected by default even for authorized channel members.
-      const extWriteExit = await Effect.runPromiseExit(aliceClient.createStream(pubCh));
+      expect(Exit.isFailure(await Effect.runPromiseExit(aliceClient.createStream(pubCh)))).toBe(
+        true,
+      );
 
-      expect(Exit.isFailure(extWriteExit)).toBe(true);
-
-      // Spoofing internal mirror headers from outside is stripped -> 401.
-      const spoofedRes = await transport.fetch(
+      // External principal attempting to impersonate the internal mirror subject is denied (403).
+      const spoofedSubjectRes = await transport.fetch(
         new Request(`http://localhost/v1/stream/streams/${pubCh}`, {
           method: "PUT",
           headers: {
             "content-type": "application/json",
-            "x-message-layer-internal-mirror": "forged-token",
-            "x-message-layer-internal-org": org1,
+            ...principalHeaders(makePrincipal(org1, "__message_layer_internal_mirror__")),
           },
         }),
       );
 
-      expect(spoofedRes.status).toBe(401);
+      expect(spoofedSubjectRes.status).toBe(403);
 
       // Invalid path outside streams/<id> is rejected -> 403.
       const badPathRes = await transport.fetch(
@@ -339,15 +355,17 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(badPathRes.status).toBe(403);
 
-      // Channel deletion propagates and deletes the durable stream (subsequent reads are 403).
+      // Channel deletion deletes BOTH the channel stream AND its child thread streams in durable_streams.
       await service.deleteChannel(aliceP, pubCh);
       await transport.flush();
 
-      const deletedHeadExit = await Effect.runPromiseExit(aliceClient.head(pubCh));
+      const activePaths = await pool.query<{ path: string }>(
+        "SELECT path FROM durable_streams.paths WHERE tenant_id = $1 AND active_stream_id IS NOT NULL",
+        [org1],
+      );
 
-      expect(Exit.isFailure(deletedHeadExit)).toBe(true);
+      expect(activePaths.rows.map((row) => row.path)).toEqual([`streams/${privCh}`]);
 
-      // Health and maintenance succeed cleanly.
       const health = await transport.inspectHealth();
 
       expect(health.ready).toBe(true);
@@ -357,7 +375,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(maintained.sealed).toBe(0);
 
-      // Ignoring non-stream events and closed transport calls is safe.
+      // Non-stream events and closed-transport mirror calls are no-ops.
       await transport.mirrorEvent({
         type: "org.created",
         payload: { name: "x" },
@@ -368,7 +386,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       });
 
       await transport.close();
-      await transport.close(); // idempotent close
+      await transport.close();
 
       await transport.mirrorEvent({
         type: "message.appended",
@@ -386,7 +404,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     }
   });
 
-  it("supports external writes when enabled, idempotent producers, custom auth, Effect layer, and client error paths", async () => {
+  it("supports external writes, idempotent producers, custom auth, real HTTP error paths, and authorization error propagation", async () => {
     const { pool } = await createPostgresFixture();
     const db = await createPostgresDatabaseFromPool(pool, { closePool: false });
     const service = new MessageLayer(db);
@@ -401,149 +419,141 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     const writer = makePrincipal(orgId, actorId);
     const channelId = await service.createChannel(writer, "ext", "public");
 
-    await Effect.runPromise(
-      Effect.scoped(
-        Effect.gen(function* () {
-          const transport = yield* NeonDurableStreamsTransportService;
-
-          const client = createNeonDurableStreamsClient({
-            baseUrl: "http://localhost",
-            basePath: "/streams-api",
-            fetch: transport.fetch,
-            headers: { authorization: "Bearer writer-token" },
-          });
-
-          yield* client.createStream(channelId);
-
-          const evt: DomainEvent = {
-            type: "message.appended",
-            payload: { text: "hello" },
-            orgId,
-            streamId: channelId,
-            streamSeq: 1,
-            createdAt: "2026-12-07T00:00:00.000Z",
-          };
-
-          const first = yield* client.appendEvent(channelId, evt, { id: "p1", epoch: 0, seq: 0 });
-          const dup = yield* client.appendEvent(channelId, evt, { id: "p1", epoch: 0, seq: 0 });
-
-          expect(first.deduplicated).toBe(false);
-          expect(dup.deduplicated).toBe(true);
-
-          const deleted = yield* client.deleteStream(channelId);
-          const deletedAgain = yield* client.deleteStream(channelId);
-          const headAfterDelete = yield* client.head(channelId);
-
-          expect(deleted).toBe(true);
-          expect(deletedAgain).toBe(false);
-          expect(headAfterDelete).toEqual({ exists: false, nextOffset: null, contentType: null });
-        }).pipe(
-          Effect.provide(
-            NeonDurableStreamsTransportLive({
-              pool,
-              service,
-              schema: "ds_ext",
-              environmentId: "env-ext",
-              basePath: "/streams-api",
-              allowExternalWrites: true,
-              mirrorEvents: false,
-              authenticatePrincipal: (req) =>
-                req.headers.get("authorization") === "Bearer writer-token" ? writer : null,
-              onError: (err) => errors.push(err),
-            }),
-          ),
-        ),
-      ),
-    );
-
-    expect(errors).toEqual([]);
-
-    // Exercise client validation and failure branches with synthetic HTTP responses.
-    expect(() => createNeonDurableStreamsClient({ baseUrl: "   " })).toThrow(/non-empty baseUrl/u);
-
-    const errorClient = createNeonDurableStreamsClient({
-      baseUrl: "http://localhost",
-      fetch: async (req) => {
-        if (req.url.includes("throw-net")) {
-          throw new Error("network down");
-        }
-
-        if (req.url.includes("throw-str")) {
-          throw "raw-net-error";
-        }
-
-        if (req.url.includes("bad-json")) {
-          return new Response("not-json", { status: 200 });
-        }
-
-        if (req.url.includes("bad-text")) {
-          return {
-            status: 500,
-            headers: new Headers(),
-            text: async () => {
-              throw new Error("stream broken");
-            },
-          } as unknown as Response;
-        }
-
-        if (req.url.includes("bad-text-str")) {
-          return {
-            status: 500,
-            headers: new Headers(),
-            text: async () => {
-              throw "raw-text-fail";
-            },
-          } as unknown as Response;
-        }
-
-        return new Response("boom", { status: 500 });
-      },
+    const transport = createNeonDurableStreamsTransport({
+      pool,
+      service,
+      schema: "ds_ext",
+      environmentId: "env-ext",
+      basePath: "/streams-api",
+      allowExternalWrites: true,
+      mirrorEvents: false,
+      authenticatePrincipal: (req) =>
+        req.headers.get("authorization") === "Bearer writer-token" ? writer : null,
+      onError: (err) => errors.push(err),
     });
 
-    const sampleEvent: DomainEvent = {
-      type: "message.appended",
-      payload: {},
-      orgId,
-      streamId: "s1",
-      streamSeq: 1,
-      createdAt: "2026-12-07T00:00:00.000Z",
-    };
+    try {
+      const client = createNeonDurableStreamsClient({
+        baseUrl: "http://localhost",
+        basePath: "/streams-api",
+        fetch: transport.fetch,
+        headers: { authorization: "Bearer writer-token" },
+      });
 
-    for (const eff of [
-      errorClient.createStream("s1"),
-      errorClient.appendEvent("s1", sampleEvent),
-      errorClient.readEvents("s1"),
-      errorClient.head("s1"),
-      errorClient.deleteStream("s1"),
-      errorClient.readEvents("bad-json"),
-      errorClient.readEvents("throw-net"),
-      errorClient.readEvents("throw-str"),
-      errorClient.createStream("bad-text"),
-      errorClient.createStream("bad-text-str"),
-    ]) {
-      const exit = await Effect.runPromiseExit(eff);
+      await Effect.runPromise(client.createStream(channelId));
 
-      expect(Exit.isFailure(exit)).toBe(true);
+      const evt: DomainEvent = {
+        type: "message.appended",
+        payload: { text: "hello" },
+        orgId,
+        streamId: channelId,
+        streamSeq: 1,
+        createdAt: "2026-12-07T00:00:00.000Z",
+      };
+
+      const first = await Effect.runPromise(
+        client.appendEvent(channelId, evt, { id: "p1", epoch: 0, seq: 0 }),
+      );
+      const dup = await Effect.runPromise(
+        client.appendEvent(channelId, evt, { id: "p1", epoch: 0, seq: 0 }),
+      );
+
+      expect(first.deduplicated).toBe(false);
+      expect(dup.deduplicated).toBe(true);
+
+      expect(await Effect.runPromise(client.deleteStream(channelId))).toBe(true);
+      expect(await Effect.runPromise(client.deleteStream(channelId))).toBe(false);
+      expect(await Effect.runPromise(client.head(channelId))).toEqual({
+        exists: false,
+        nextOffset: null,
+        contentType: null,
+      });
+
+      expect(errors).toEqual([]);
+    } finally {
+      await transport.close();
     }
 
-    // Exercise createNeonDurableStreamsTransportEffect & migrateNeonDurableStreams failure paths.
-    const badTransportExit = await Effect.runPromiseExit(
-      createNeonDurableStreamsTransportEffect({
-        pool,
-        service,
-        basePath: "no-leading-slash",
-      }),
-    );
+    // Real loopback HTTP server exercising client error paths (500, invalid JSON, aborted response body, unreachable port).
+    expect(() => createNeonDurableStreamsClient({ baseUrl: "   " })).toThrow(/non-empty baseUrl/u);
 
-    expect(Exit.isFailure(badTransportExit)).toBe(true);
+    const faultServer = createHttpServer((req, res) => {
+      if (req.url?.includes("bad-json")) {
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/json");
+        res.end("not-json");
 
-    const badMigrateExit = await Effect.runPromiseExit(
-      migrateNeonDurableStreams(pool, { schema: "invalid schema!" }),
-    );
+        return;
+      }
 
-    expect(Exit.isFailure(badMigrateExit)).toBe(true);
+      if (req.url?.includes("aborted-body")) {
+        res.writeHead(500, { "content-length": "100" });
+        res.flushHeaders();
+        res.write("partial");
+        setTimeout(() => res.destroy(), 15);
 
-    // Exercise mirror failure logging when durable-streams schema is unmigrated or closed.
+        return;
+      }
+
+      res.statusCode = 500;
+      res.end("boom");
+    });
+
+    await new Promise<void>((resolve) => faultServer.listen(0, "127.0.0.1", () => resolve()));
+    const { port: faultPort } = faultServer.address() as AddressInfo;
+
+    // Acquire and immediately release an ephemeral port to trigger a real ECONNREFUSED transport error.
+    const closedServer = createHttpServer();
+
+    await new Promise<void>((resolve) => closedServer.listen(0, "127.0.0.1", () => resolve()));
+    const { port: closedPort } = closedServer.address() as AddressInfo;
+
+    await new Promise<void>((resolve) => closedServer.close(() => resolve()));
+
+    try {
+      const faultClient = createNeonDurableStreamsClient({
+        baseUrl: `http://127.0.0.1:${faultPort}`,
+      });
+
+      const unreachableClient = createNeonDurableStreamsClient({
+        baseUrl: `http://127.0.0.1:${closedPort}`,
+      });
+
+      const sampleEvent: DomainEvent = {
+        type: "message.appended",
+        payload: {},
+        orgId,
+        streamId: "s1",
+        streamSeq: 1,
+        createdAt: "2026-12-07T00:00:00.000Z",
+      };
+
+      for (const eff of [
+        faultClient.createStream("s1"),
+        faultClient.appendEvent("s1", sampleEvent),
+        faultClient.readEvents("s1"),
+        faultClient.head("s1"),
+        faultClient.deleteStream("s1"),
+        faultClient.readEvents("bad-json"),
+        faultClient.createStream("aborted-body"),
+        unreachableClient.readEvents("s1"),
+      ]) {
+        expect(Exit.isFailure(await Effect.runPromiseExit(eff))).toBe(true);
+      }
+    } finally {
+      await new Promise<void>((resolve) => faultServer.close(() => resolve()));
+    }
+
+    // migrateNeonDurableStreams failure path.
+    expect(
+      Exit.isFailure(
+        await Effect.runPromiseExit(
+          migrateNeonDurableStreams(pool, { schema: "invalid schema!" }),
+        ),
+      ),
+    ).toBe(true);
+
+    // Unmigrated schema logs errors via default onError + mirror logging, and non-permission errors propagate as 500.
     const brokenLogs: string[] = [];
 
     const brokenTransport = createNeonDurableStreamsTransport({
@@ -552,7 +562,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       schema: "unmigrated_schema",
       environmentId: "env-broken",
       logger: (msg) => brokenLogs.push(msg),
-      onError: (err) => errors.push(err),
     });
 
     await brokenTransport.mirrorEvent({
@@ -578,10 +587,41 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       "DurableStreamTransportError",
     );
 
+    // Unexpected DB error inside authorize (after disposing service runtime) propagates as 500 (not 403) and reports via onError.
+    const authErrorLogs: string[] = [];
+    const authErrTransport = createNeonDurableStreamsTransport({
+      pool,
+      service,
+      schema: "ds_ext",
+      environmentId: "env-ext",
+      logger: (msg) => authErrorLogs.push(msg),
+    });
+
     await service.dispose();
+
+    const auth500Res = await authErrTransport.fetch(
+      new Request(`http://localhost/v1/stream/streams/${channelId}?offset=-1`, {
+        headers: principalHeaders(writer),
+      }),
+    );
+
+    expect(auth500Res.status).toBe(500);
+    expect(authErrorLogs.length).toBeGreaterThan(0);
+
+    // Mirror queue remains isolated if an underlying call throws (e.g. after pool is closed).
+    await pool.end();
+    await authErrTransport.mirrorEvent({
+      type: "message.appended",
+      payload: {},
+      orgId,
+      streamId: channelId,
+      streamSeq: 2,
+      createdAt: "2026-12-07T00:00:00.000Z",
+    });
+    await authErrTransport.close();
   });
 
-  it("mounts cleanly as a built-in server plugin via pool and connectionString", async () => {
+  it("mounts cleanly as a built-in server plugin, cleans up managed pool on setup failure, and reports 503 on health failure", async () => {
     const { pgServer, pool } = await createPostgresFixture();
     const db = await createPostgresDatabaseFromPool(pool, { closePool: false });
     const bus = new InProcessEventBus();
@@ -618,19 +658,13 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     expect(healthRes.status).toBe(200);
     expect(await healthRes.json()).toMatchObject({ ready: true, mode: "hot-log" });
 
-    // Non-stream routes fall through to the underlying message-layer HTTP app.
-    const rootRes = await app.fetch(new Request("http://localhost/health"));
-
-    expect(rootRes.status).toBe(200);
-
-    // Stream routes reach @neon/durable-streams.
-    const unauthRes = await app.fetch(new Request("http://localhost/v1/stream/streams/ch_1"));
-
-    expect(unauthRes.status).toBe(401);
+    expect((await app.fetch(new Request("http://localhost/health"))).status).toBe(200);
+    expect((await app.fetch(new Request("http://localhost/v1/stream/streams/ch_1"))).status).toBe(
+      401,
+    );
 
     await cleanup();
 
-    // Test built-in plugin registry instantiation with connectionString + autoMigrate: false.
     const resolvedPlugins = resolvePlugins([
       {
         name: "neon-durable-streams",
@@ -663,14 +697,10 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       resolvedPlugins,
     );
 
-    const h2 = await app2.fetch(new Request("http://localhost/v1/stream/_health"));
-
-    expect(h2.status).toBe(200);
+    expect((await app2.fetch(new Request("http://localhost/v1/stream/_health"))).status).toBe(200);
     await cleanup2();
 
     // Missing connectionString throws clearly.
-    const missingPlugin = neonDurableStreamsPlugin();
-
     await expect(
       applyPluginsToApp(
         {
@@ -687,38 +717,54 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           logger: () => undefined,
           env: {},
         },
-        [missingPlugin],
+        [neonDurableStreamsPlugin()],
       ),
     ).rejects.toThrow(/requires a Postgres pool/u);
 
-    // Also verify fallback to ctx.config.storage.path when adapter is postgres.
-    const fromConfigPlugin = neonDurableStreamsPlugin({
-      schema: "ds_plugin",
-      environmentId: "env-plugin",
-      autoMigrate: false,
-    });
-
-    const cleanup3 = await applyPluginsToApp(
-      {
-        app: createApp(service),
-        db,
-        service,
-        bus,
-        config: {
-          port: 0,
-          storage: { adapter: "postgres", path: pgServer.connectionString },
-          artifacts: { kind: "memory" },
-          plugins: [],
+    // Setup failure with managed pool closes the pool cleanly before rethrowing.
+    await expect(
+      applyPluginsToApp(
+        {
+          app: createApp(service),
+          db,
+          service,
+          bus,
+          config: {
+            port: 0,
+            storage: { adapter: "postgres", path: pgServer.connectionString },
+            artifacts: { kind: "memory" },
+            plugins: [],
+          },
+          logger: () => undefined,
+          env: {},
         },
-        logger: () => undefined,
-        env: {},
-      },
-      [fromConfigPlugin],
-    );
+        [neonDurableStreamsPlugin({ schema: "invalid schema!" })],
+      ),
+    ).rejects.toThrow();
 
-    await cleanup3();
+    // Setup failure with externally supplied pool also propagates cleanly without closing caller's pool.
+    await expect(
+      applyPluginsToApp(
+        {
+          app: createApp(service),
+          db,
+          service,
+          bus,
+          config: {
+            port: 0,
+            storage: { adapter: "postgres", path: pgServer.connectionString },
+            artifacts: { kind: "memory" },
+            plugins: [],
+          },
+          logger: () => undefined,
+          env: {},
+        },
+        [neonDurableStreamsPlugin({ pool, schema: "invalid schema!" })],
+      ),
+    ).rejects.toThrow();
 
-    // Unmigrated schema makes /_health return 503; dispose before setup is also safe.
+    // Unmigrated schema makes /_health log and return 503; dispose before setup is safe.
+    const healthLogs: string[] = [];
     const unmigratedPlugin = neonDurableStreamsPlugin({
       pool,
       schema: "never_migrated_schema",
@@ -741,7 +787,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           artifacts: { kind: "memory" },
           plugins: [],
         },
-        logger: () => undefined,
+        logger: (msg) => healthLogs.push(msg),
         env: {},
       },
       [unmigratedPlugin],
@@ -752,15 +798,16 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     );
 
     expect(unhealthyRes.status).toBe(503);
+    expect(healthLogs.some((line) => line.includes("health check failed"))).toBe(true);
+
     await cleanupUnmigrated();
     await appUnmigrated.dispose();
-
     await app.dispose();
     await app2.dispose();
     await service.dispose();
   });
 
-  it("recovers when an ensured stream is deleted externally and works over real HTTP fetch", async () => {
+  it("recreates and retries once when an ensured stream is deleted externally so no event is dropped", async () => {
     const { pool } = await createPostgresFixture();
     const db = await createPostgresDatabaseFromPool(pool, { closePool: false });
     const service = new MessageLayer(db);
@@ -825,27 +872,45 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       const event2: DomainEvent = { ...event1, payload: { n: 2 }, streamSeq: 2 };
       const event3: DomainEvent = { ...event1, payload: { n: 3 }, streamSeq: 3 };
 
-      // Mirror 1st event (creates stream + caches in ensuredStreams).
       await transport.mirrorEvent(event1);
 
-      // Use real globalThis.fetch over loopback HTTP to read and then delete the stream out-of-band.
       const httpClient = createNeonDurableStreamsClient({
         baseUrl: `http://127.0.0.1:${port}`,
         headers: principalHeaders(alice),
       });
 
-      const beforeDelete = await Effect.runPromise(httpClient.readEvents(channelId));
-
-      expect(beforeDelete.events).toHaveLength(1);
+      expect((await Effect.runPromise(httpClient.readEvents(channelId))).events).toHaveLength(1);
       expect(await Effect.runPromise(httpClient.deleteStream(channelId))).toBe(true);
 
-      // 2nd mirror hits 404 (evicts cache & logs), 3rd mirror re-creates the stream cleanly.
+      // 2nd mirror detects 404, recreates stream, and retries so BOTH event2 and event3 are preserved.
       await transport.mirrorEvent(event2);
       await transport.mirrorEvent(event3);
 
       const afterRecovery = await Effect.runPromise(httpClient.readEvents(channelId));
 
-      expect(afterRecovery.events).toHaveLength(1);
+      expect(afterRecovery.events.map((e) => e.streamSeq)).toEqual([2, 3]);
+
+      // Recreate failure after 404: delete externally, block new stream inserts in Postgres, then mirror.
+      expect(await Effect.runPromise(httpClient.deleteStream(channelId))).toBe(true);
+      await pool.query(
+        "ALTER TABLE ds_http_rec.streams ADD CONSTRAINT block_recreate CHECK (false) NOT VALID",
+      );
+      await transport.mirrorEvent({ ...event1, streamSeq: 4 });
+      expect(logs.some((line) => line.includes("create streams/"))).toBe(true);
+
+      // Queue error isolation when an event payload cannot be serialized (e.g. BigInt): logs and does not poison subsequent events.
+      await pool.query("ALTER TABLE ds_http_rec.streams DROP CONSTRAINT block_recreate");
+      await transport.mirrorEvent({
+        ...event1,
+        payload: { nonSerializable: BigInt(1) },
+        streamSeq: 5,
+      });
+      expect(logs.some((line) => line.includes("mirror failed for"))).toBe(true);
+
+      // Post-cache unexpected append failure after schema drop.
+      await transport.mirrorEvent({ ...event1, streamSeq: 6 });
+      await pool.query("DROP SCHEMA ds_http_rec CASCADE");
+      await transport.mirrorEvent({ ...event1, streamSeq: 7 });
       expect(logs.some((line) => line.includes("append streams/"))).toBe(true);
     } finally {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));

@@ -96,6 +96,7 @@ export const deleteChannelRowsInTx = (
         channelId,
         deletedByActorId: principal.actorId,
         threadCount: threadIds.length,
+        threadIds,
       },
     });
 

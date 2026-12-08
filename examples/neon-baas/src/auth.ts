@@ -1,7 +1,13 @@
 import { createPublicKey, verify } from "node:crypto";
 import type { JsonWebKey, KeyObject } from "node:crypto";
 import { Result, Schema } from "effect";
-import type { Principal } from "message-layer";
+
+const DEFAULT_USER_SCOPES: readonly string[] = [
+  "channel:create",
+  "thread:create",
+  "message:append",
+  "stream:read",
+];
 
 const JwtHeaderSchema = Schema.Struct({
   alg: Schema.String,
@@ -11,9 +17,12 @@ const JwtHeaderSchema = Schema.Struct({
 const JwtPayloadSchema = Schema.Struct({
   sub: Schema.String,
   iss: Schema.optional(Schema.String),
+  aud: Schema.optional(Schema.Union([Schema.String, Schema.Array(Schema.String)])),
   exp: Schema.optional(Schema.Finite),
   nbf: Schema.optional(Schema.Finite),
   org_id: Schema.optional(Schema.String),
+  name: Schema.optional(Schema.String),
+  email: Schema.optional(Schema.String),
   scopes: Schema.optional(Schema.Array(Schema.String)),
 });
 
@@ -35,16 +44,25 @@ const JwksDocumentSchema = Schema.Struct({
 
 type JwkEntry = Schema.Schema.Type<typeof JwkKeySchema>;
 
+export type VerifiedNeonAuthIdentity = {
+  readonly subject: string;
+  readonly orgId: string;
+  readonly displayName: string;
+  readonly scopes: readonly string[];
+};
+
 export type NeonAuthVerifierOptions = {
   readonly jwksUrl: string;
   readonly issuer?: string;
+  readonly audience?: string;
   readonly defaultOrgId?: string;
   readonly cacheTtlMs?: number;
+  readonly refreshCooldownMs?: number;
   readonly fetch?: (url: string) => Promise<Response>;
 };
 
 export type NeonAuthVerifier = {
-  readonly authenticateRequest: (request: Request) => Promise<Principal | null>;
+  readonly verifyRequest: (request: Request) => Promise<VerifiedNeonAuthIdentity | null>;
 };
 
 const decodeBase64UrlText = (segment: string): string =>
@@ -89,19 +107,45 @@ const parseBearerToken = (request: Request): string | null => {
 
   const [scheme, token, ...rest] = header.trim().split(/\s+/u);
 
-  if (scheme?.toLowerCase() !== "bearer" || token === undefined || token.length === 0 || rest.length > 0) {
+  if (
+    scheme?.toLowerCase() !== "bearer" ||
+    token === undefined ||
+    token.length === 0 ||
+    rest.length > 0
+  ) {
     return null;
   }
 
   return token;
 };
 
+const matchesAudience = (
+  expected: string | undefined,
+  actual: string | readonly string[] | undefined,
+): boolean => {
+  if (expected === undefined) {
+    return true;
+  }
+
+  if (typeof actual === "string") {
+    return actual === expected;
+  }
+
+  if (Array.isArray(actual)) {
+    return actual.includes(expected);
+  }
+
+  return false;
+};
+
 export const createNeonAuthVerifier = (options: NeonAuthVerifierOptions): NeonAuthVerifier => {
   const fetchFn = options.fetch ?? (async (url: string) => globalThis.fetch(url));
   const cacheTtlMs = options.cacheTtlMs ?? 300_000;
+  const refreshCooldownMs = options.refreshCooldownMs ?? 30_000;
 
   let cachedKeys: readonly JwkEntry[] = [];
   let cacheExpiresAt = 0;
+  let lastForceRefreshAt = 0;
 
   const loadJwks = async (forceRefresh: boolean): Promise<readonly JwkEntry[]> => {
     const now = Date.now();
@@ -110,17 +154,25 @@ export const createNeonAuthVerifier = (options: NeonAuthVerifierOptions): NeonAu
       return cachedKeys;
     }
 
+    if (forceRefresh && now - lastForceRefreshAt < refreshCooldownMs) {
+      return cachedKeys;
+    }
+
+    if (forceRefresh) {
+      lastForceRefreshAt = now;
+    }
+
     const response = await fetchFn(options.jwksUrl);
 
     if (!response.ok) {
-      return [];
+      throw new Error(`JWKS fetch failed (${response.status}) from ${options.jwksUrl}`);
     }
 
     const body = await response.text();
     const decoded = Schema.decodeResult(Schema.fromJsonString(JwksDocumentSchema))(body);
 
     if (Result.isFailure(decoded)) {
-      return [];
+      throw new Error(`Invalid JWKS document from ${options.jwksUrl}`);
     }
 
     cachedKeys = decoded.success.keys;
@@ -143,7 +195,7 @@ export const createNeonAuthVerifier = (options: NeonAuthVerifierOptions): NeonAu
   };
 
   return {
-    authenticateRequest: async (request: Request): Promise<Principal | null> => {
+    verifyRequest: async (request: Request): Promise<VerifiedNeonAuthIdentity | null> => {
       const token = parseBearerToken(request);
 
       if (token === null) {
@@ -194,6 +246,10 @@ export const createNeonAuthVerifier = (options: NeonAuthVerifierOptions): NeonAu
         return null;
       }
 
+      if (!matchesAudience(options.audience, payload.aud)) {
+        return null;
+      }
+
       const orgId = payload.org_id ?? options.defaultOrgId;
 
       if (orgId === undefined || orgId.trim().length === 0) {
@@ -219,10 +275,11 @@ export const createNeonAuthVerifier = (options: NeonAuthVerifierOptions): NeonAu
       }
 
       return {
-        actorId: payload.sub,
+        subject: payload.sub,
         orgId,
-        scopes: payload.scopes === undefined ? ["*"] : [...payload.scopes],
-        provider: "neon-auth",
+        displayName: payload.name ?? payload.email ?? payload.sub,
+        scopes:
+          payload.scopes === undefined ? [...DEFAULT_USER_SCOPES] : [...payload.scopes],
       };
     },
   };

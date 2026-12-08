@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Effect } from "effect";
-import { createNeonDurableStreamsClient } from "message-layer";
+import { createNeonDurableStreamsClient } from "message-layer/transports/neon-durable-streams";
 import { Pool } from "pg";
 import { createNeonBaasApp } from "./app.js";
 
@@ -12,11 +12,25 @@ const signEd25519Jwt = (
   kid: string,
   payload: Record<string, unknown>,
 ): string => {
-  const headerB64 = Buffer.from(JSON.stringify({ alg: "EdDSA", kid, typ: "JWT" })).toString("base64url");
+  const headerB64 = Buffer.from(JSON.stringify({ alg: "EdDSA", kid, typ: "JWT" })).toString(
+    "base64url",
+  );
   const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  const sigB64 = sign(null, Buffer.from(`${headerB64}.${payloadB64}`), privateKey).toString("base64url");
+  const sigB64 = sign(null, Buffer.from(`${headerB64}.${payloadB64}`), privateKey).toString(
+    "base64url",
+  );
 
   return `${headerB64}.${payloadB64}.${sigB64}`;
+};
+
+const assertOkJson = async (step: string, response: Response): Promise<unknown> => {
+  const text = await response.text();
+
+  if (!response.ok) {
+    throw new Error(`${step} failed (${response.status}): ${text}`);
+  }
+
+  return JSON.parse(text);
 };
 
 const main = async (): Promise<void> => {
@@ -54,42 +68,46 @@ const main = async (): Promise<void> => {
 
   try {
     const orgId = await app.service.createOrg("Neon BaaS Smoke Org");
-    const actorId = await app.service.createActor(orgId, "human", "Smoke User");
 
     const token = signEd25519Jwt(privateKey, "smoke-key-1", {
-      sub: actorId,
+      sub: "neon-auth-smoke-user-1",
+      name: "Smoke User",
       org_id: orgId,
       iss: issuer,
       exp: Math.floor(Date.now() / 1000) + 300,
-      scopes: ["org:admin", "channel:create", "channel:admin", "message:append", "stream:read"],
     });
 
     const authHeaders = { authorization: `Bearer ${token}` };
 
-    const healthRes = await app.fetch(new Request("http://neon.local/health"));
-    const health = await healthRes.json();
+    const health = await assertOkJson("GET /health", await app.fetch(new Request("http://neon.local/health")));
 
-    const chRes = await app.fetch(
-      new Request("http://neon.local/v1/channels", {
-        method: "POST",
-        headers: { ...authHeaders, "content-type": "application/json" },
-        body: JSON.stringify({ name: "general", visibility: "public" }),
-      }),
-    );
-
-    const { channelId } = (await chRes.json()) as { channelId: string };
-
-    await app.fetch(
-      new Request("http://neon.local/v1/messages", {
-        method: "POST",
-        headers: { ...authHeaders, "content-type": "application/json" },
-        body: JSON.stringify({
-          streamType: "channel",
-          streamId: channelId,
-          idempotencyKey: "smoke-msg-1",
-          parts: [{ type: "text", payload: { text: "Hello from Neon BaaS!" } }],
+    const createdChannel = (await assertOkJson(
+      "POST /v1/channels",
+      await app.fetch(
+        new Request("http://neon.local/v1/channels", {
+          method: "POST",
+          headers: { ...authHeaders, "content-type": "application/json" },
+          body: JSON.stringify({ name: "general", visibility: "public" }),
         }),
-      }),
+      ),
+    )) as { channelId: string };
+
+    const { channelId } = createdChannel;
+
+    await assertOkJson(
+      "POST /v1/messages",
+      await app.fetch(
+        new Request("http://neon.local/v1/messages", {
+          method: "POST",
+          headers: { ...authHeaders, "content-type": "application/json" },
+          body: JSON.stringify({
+            streamType: "channel",
+            streamId: channelId,
+            idempotencyKey: "smoke-msg-1",
+            parts: [{ type: "text", payload: { text: "Hello from Neon BaaS!" } }],
+          }),
+        }),
+      ),
     );
 
     await app.transport.flush();
@@ -102,24 +120,26 @@ const main = async (): Promise<void> => {
 
     const replay = await Effect.runPromise(dsClient.readEvents(channelId));
 
-    const sealRes = await app.fetch(
-      new Request("http://neon.local/v1/realtime/seal", {
-        method: "POST",
-        headers: { ...authHeaders, "content-type": "application/json" },
-        body: JSON.stringify({ streamId: channelId, limit: 25 }),
-      }),
+    const sealed = (await assertOkJson(
+      "POST /v1/realtime/seal",
+      await app.fetch(
+        new Request("http://neon.local/v1/realtime/seal", {
+          method: "POST",
+          headers: { ...authHeaders, "content-type": "application/json" },
+          body: JSON.stringify({ streamId: channelId, limit: 25 }),
+        }),
+      ),
+    )) as { sealedQuery?: unknown };
+
+    const maintain = await assertOkJson(
+      "POST /internal/maintain",
+      await app.fetch(
+        new Request("http://neon.local/internal/maintain", {
+          method: "POST",
+          headers: { authorization: `Bearer ${cronSecret}` },
+        }),
+      ),
     );
-
-    const sealed = await sealRes.json();
-
-    const maintainRes = await app.fetch(
-      new Request("http://neon.local/internal/maintain", {
-        method: "POST",
-        headers: { authorization: `Bearer ${cronSecret}` },
-      }),
-    );
-
-    const maintain = await maintainRes.json();
 
     console.log(
       JSON.stringify(
@@ -128,7 +148,7 @@ const main = async (): Promise<void> => {
           channelId,
           replayedEventCount: replay.events.length,
           nextOffset: replay.nextOffset,
-          realtimeSealed: Boolean((sealed as { sealedQuery?: unknown }).sealedQuery),
+          realtimeSealed: Boolean(sealed.sealedQuery),
           maintain,
         },
         null,

@@ -29,7 +29,7 @@ const getApp = async (): Promise<NeonBaasApp> => {
   if (appPromise === null) {
     const jwksUrl = process.env.NEON_AUTH_JWKS_URL?.trim();
     const s3Endpoint = process.env.AWS_ENDPOINT_URL_S3?.trim();
-    const s3Region = process.env.AWS_REGION?.trim() ?? "us-east-2";
+    const s3Region = process.env.AWS_REGION?.trim() || "us-east-2";
     const realtimeSecret = process.env.NEON_REALTIME_SECRET?.trim();
 
     appPromise = createNeonBaasApp({
@@ -38,15 +38,18 @@ const getApp = async (): Promise<NeonBaasApp> => {
       initializeSchema: false,
       autoMigrateStreams: false,
       durableStreamsSchema: process.env.DS_SCHEMA?.trim() || "durable_streams",
-      environmentId: process.env.DS_ENVIRONMENT_ID?.trim(),
+      environmentId: process.env.DS_ENVIRONMENT_ID?.trim() || undefined,
       auth:
         jwksUrl !== undefined && jwksUrl.length > 0
           ? {
               jwksUrl,
               issuer: process.env.NEON_AUTH_BASE_URL?.trim() || undefined,
+              audience: process.env.NEON_AUTH_AUDIENCE?.trim() || undefined,
+              defaultOrgId: process.env.MESSAGE_LAYER_ORG_ID?.trim() || undefined,
             }
           : undefined,
-      allowHeaderPrincipalFallback: jwksUrl === undefined || jwksUrl.length === 0,
+      allowHeaderPrincipalFallback: process.env.ALLOW_HEADER_PRINCIPAL_FALLBACK === "true",
+      allowNeonTriggerDelivery: process.env.ALLOW_NEON_TRIGGER_DELIVERY === "true",
       objectStorage:
         s3Endpoint !== undefined && s3Endpoint.length > 0
           ? {
@@ -69,6 +72,9 @@ const getApp = async (): Promise<NeonBaasApp> => {
       logger: (message) => {
         console.log(message);
       },
+    }).catch((error: unknown) => {
+      appPromise = null;
+      throw error;
     });
   }
 

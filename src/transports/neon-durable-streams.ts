@@ -1,4 +1,7 @@
-export { DurableStreamTransportError } from "./neon-durable-streams/errors.js";
+export {
+  DurableStreamTransportError,
+  toTransportErrorMessage,
+} from "./neon-durable-streams/errors.js";
 
 export {
   DEFAULT_NEON_DURABLE_STREAMS_BASE_PATH,
@@ -10,7 +13,7 @@ export {
   matchesBasePath,
   normalizeBasePath,
   parseDurableStreamPath,
-  resolveMirrorAction,
+  resolveMirrorActions,
   toDurableStreamPath,
   type MirrorAction,
 } from "./neon-durable-streams/protocol.js";
@@ -26,11 +29,7 @@ export {
 } from "./neon-durable-streams/client.js";
 
 export {
-  NeonDurableStreamsConfigService,
-  NeonDurableStreamsTransportLive,
-  NeonDurableStreamsTransportService,
   createNeonDurableStreamsTransport,
-  createNeonDurableStreamsTransportEffect,
   migrateNeonDurableStreams,
   type NeonDurableStreamsHealth,
   type NeonDurableStreamsMigrationOptions,
