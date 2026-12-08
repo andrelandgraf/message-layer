@@ -1599,15 +1599,13 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       );
       const { port: mirrorPort } = mirrorFaultServer.address() as AddressInfo;
 
-      let always503ClientAttempts = 0;
+      const forwardedPaths: string[] = [];
 
       const forwardServer = {
         fetch: async (request: Request): Promise<Response> => {
           const parsed = new URL(request.url);
 
-          if (parsed.pathname.includes("always-503")) {
-            always503ClientAttempts += 1;
-          }
+          forwardedPaths.push(parsed.pathname);
 
           const forwarded = new Request(
             `http://127.0.0.1:${mirrorPort}${parsed.pathname}${parsed.search}`,
@@ -1806,14 +1804,18 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
         await retryingMirrorer.dispose();
         await Promise.all(burstWork);
-        const attemptsAtDispose = always503ClientAttempts;
+
+        const countAlways503Attempts = (): number =>
+          forwardedPaths.filter((path) => path.includes("always-503")).length;
+
+        const attemptsAtDispose = countAlways503Attempts();
 
         expect(attemptsAtDispose).toBeGreaterThanOrEqual(1);
         expect(always503Hits).toBeGreaterThanOrEqual(1);
         await new Promise((resolve) => {
           setTimeout(resolve, 100);
         });
-        expect(always503ClientAttempts).toBe(attemptsAtDispose);
+        expect(countAlways503Attempts()).toBe(attemptsAtDispose);
 
         // Verify uncancellable slow writes (like @neon/durable-streams POST/PUT ignoring signal) never duplicate appends.
         const slowFrames: string[] = [];
