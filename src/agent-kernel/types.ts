@@ -1,12 +1,62 @@
-import type { Api, Model } from "@mariozechner/pi-ai";
-// eslint-disable-next-line @typescript-eslint/no-explicit-any
-type AnyModel = Model<Api>;
+export interface KernelModelInfo {
+  readonly provider: string;
+  readonly id: string;
+  readonly name?: string;
+}
 
 export interface KernelPrincipal {
   actorId: string;
   orgId: string;
   scopes: string[];
   provider: string;
+}
+
+export interface ToolCallGateEvent {
+  readonly toolName: string;
+  readonly toolCallId: string;
+  readonly args: unknown;
+}
+
+export type ToolCallGateResult = { readonly block: true; readonly reason: string } | undefined;
+
+export type KernelSessionEvent =
+  | { readonly type: "agent_start" | "turn_start" | "agent_end" | "turn_end" }
+  | {
+      readonly type: "message_update";
+      readonly message: unknown;
+      readonly assistantMessageEvent:
+        | { readonly type: "text_delta"; readonly delta: string }
+        | { readonly type: "done" | "error" }
+        | { readonly type: string };
+    }
+  | {
+      readonly type: "tool_execution_end";
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly result: unknown;
+      readonly isError: boolean;
+    };
+
+export interface AgentSessionHandle {
+  readonly sessionId: string | undefined;
+  readonly model: KernelModelInfo | undefined;
+  subscribe(listener: (event: KernelSessionEvent) => void): () => void;
+  prompt(text: string): Promise<void>;
+  steer(text: string): Promise<void>;
+  followUp(text: string): Promise<void>;
+  abort(): Promise<void>;
+  setModelById(modelIdOrPattern: string): Promise<boolean>;
+  cycleModel(): Promise<string | undefined>;
+  availableModels(): Promise<Array<{ provider: string; id: string; name: string }>>;
+  dispose(): void;
+}
+
+export interface AgentSessionDriver {
+  createSession(options: {
+    readonly cwd: string;
+    readonly model?: KernelModelInfo;
+    readonly onToolCall: (event: ToolCallGateEvent) => Promise<ToolCallGateResult>;
+  }): Promise<AgentSessionHandle>;
 }
 
 export interface KernelConfig {
@@ -19,10 +69,12 @@ export interface KernelConfig {
   /** The message-layer stream (channel or thread) the agent writes into */
   streamId: string;
   streamType: "channel" | "thread";
-  /** Pi model to start with; undefined = Pi picks from available */
-  model?: AnyModel;
-  /** Working directory for Pi tools (defaults to process.cwd()) */
+  /** Model to start with; undefined lets the driver pick from available models */
+  model?: KernelModelInfo;
+  /** Working directory for coding tools (defaults to process.cwd()) */
   cwd?: string;
+  /** Optional custom session driver (defaults to lazy-loaded `@mariozechner/pi-coding-agent`) */
+  sessionDriver?: AgentSessionDriver;
 }
 
 export interface PendingApproval {
@@ -39,7 +91,7 @@ export type KernelStatus = "idle" | "running" | "waiting_approval" | "disposed";
 
 export interface KernelState {
   status: KernelStatus;
-  model: AnyModel | undefined;
+  model: KernelModelInfo | undefined;
   pendingApprovals: PendingApproval[];
   sessionId: string | undefined;
 }

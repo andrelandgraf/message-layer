@@ -85,9 +85,8 @@ export class MessageLayerApiClient {
 
   async hasGrant(actorId: string, capability: string): Promise<boolean> {
     try {
-      const result = await this.get<{ hasGrant: boolean }>(
-        `/v1/grants/check?actorId=${actorId}&capability=${capability}`,
-      );
+      const qs = new URLSearchParams({ actorId, capability }).toString();
+      const result = await this.get<{ hasGrant: boolean }>(`/v1/grants/check?${qs}`);
       return result.hasGrant;
     } catch {
       return false;

@@ -7,8 +7,9 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
-import { z } from "zod";
-import { NotFoundError, PermissionError, ValidationError, principalSchema, type DomainEvent, type Principal } from "../types.js";
+import { Result, Schema } from "effect";
+import { parsePrincipalHeader } from "../http/helpers.js";
+import { NotFoundError, PermissionError, ValidationError, type DomainEvent, type Principal } from "../types.js";
 import type { ServerPlugin } from "../plugins.js";
 
 type TelegramBridgeSetupRow = {
@@ -34,38 +35,48 @@ type TelegramInboundRow = {
   id: string;
 };
 
-const createSetupBody = z.object({
-  humanActorId: z.string().min(1),
-  channelId: z.string().min(1),
-  botToken: z.string().min(8),
-  autoBindOnFirstMessage: z.boolean().optional(),
+const StringOrFiniteIdSchema = Schema.Union([Schema.Finite, Schema.String]);
+
+const CreateSetupBodySchema = Schema.Struct({
+  humanActorId: Schema.String.check(Schema.isMinLength(1)),
+  channelId: Schema.String.check(Schema.isMinLength(1)),
+  botToken: Schema.String.check(Schema.isMinLength(8)),
+  autoBindOnFirstMessage: Schema.optional(Schema.Boolean),
 });
 
-const setupIdParam = z.object({ setupId: z.string().min(1) });
+const SetupIdParamSchema = Schema.Struct({ setupId: Schema.String.check(Schema.isMinLength(1)) });
 
-const telegramGetMeResultSchema = z.object({
-  id: z.union([z.number(), z.string()]).transform((value) => String(value)),
-  username: z.string().nullable().optional(),
+const TelegramGetMeResultSchema = Schema.Struct({
+  id: StringOrFiniteIdSchema,
+  username: Schema.optional(Schema.NullOr(Schema.String)),
 });
 
-const telegramSendMessageResultSchema = z.object({
-  message_id: z.union([z.number(), z.string()]).transform((value) => String(value)),
+const TelegramSendMessageResultSchema = Schema.Struct({
+  message_id: StringOrFiniteIdSchema,
 });
 
-const telegramUpdateSchema = z.object({
-  update_id: z.number().int(),
-  message: z
-    .object({
-      message_id: z.number().int(),
-      text: z.string().optional(),
-      caption: z.string().optional(),
-      chat: z.object({
-        id: z.union([z.number(), z.string()]).transform((value) => String(value)),
-        type: z.string(),
+const TelegramUpdateSchema = Schema.Struct({
+  update_id: Schema.Int,
+  message: Schema.optional(
+    Schema.Struct({
+      message_id: Schema.Int,
+      text: Schema.optional(Schema.String),
+      caption: Schema.optional(Schema.String),
+      chat: Schema.Struct({
+        id: StringOrFiniteIdSchema,
+        type: Schema.String,
       }),
-    })
-    .optional(),
+    }),
+  ),
 });
+
+function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
+  const result = Schema.decodeUnknownResult(schema)(input);
+  if (Result.isFailure(result)) {
+    throw new ValidationError("invalid request");
+  }
+  return result.success;
+}
 
 type TelegramCallOptions = {
   apiBaseUrl: string;
@@ -76,14 +87,7 @@ type TelegramCallOptions = {
 };
 
 function parsePrincipal(headerValue: string | undefined): Principal | null {
-  if (!headerValue) return null;
-  try {
-    const parsed = JSON.parse(headerValue);
-    const result = principalSchema.safeParse(parsed);
-    return result.success ? result.data : null;
-  } catch {
-    return null;
-  }
+  return parsePrincipalHeader(headerValue);
 }
 
 async function assertPrincipalInOrg(
@@ -161,7 +165,7 @@ function errorResponse(error: unknown): Response {
       headers: { "content-type": "application/json" },
     });
   }
-  if (error instanceof ValidationError || error instanceof z.ZodError) {
+  if (error instanceof ValidationError) {
     return new Response(JSON.stringify({ error: "invalid request", code: "VALIDATION" }), {
       status: 400,
       headers: { "content-type": "application/json" },
@@ -204,16 +208,16 @@ async function telegramCall(options: TelegramCallOptions): Promise<Record<string
   return json;
 }
 
-function extractTelegramResult<T>(
+function extractTelegramResult<A>(
   payload: Record<string, unknown>,
-  schema: z.ZodType<T>,
+  schema: Schema.Decoder<A>,
   method: string,
-): T {
-  const parsed = schema.safeParse(payload.result);
-  if (!parsed.success) {
+): A {
+  const parsed = Schema.decodeUnknownResult(schema)(payload.result);
+  if (Result.isFailure(parsed)) {
     throw new ValidationError(`telegram ${method} result payload invalid`);
   }
-  return parsed.data;
+  return parsed.success;
 }
 
 function buildWebhookUrl(publicBaseUrl: string, mountPath: string, setupId: string): string {
@@ -360,7 +364,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
         return rows.rows[0] ?? null;
       }
 
-      function setupView(row: TelegramBridgeSetupRow): Record<string, unknown> {
+      function setupView(row: TelegramBridgeSetupRow) {
         return {
           setupId: row.id,
           orgId: row.org_id,
@@ -389,7 +393,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
         }
         try {
           await assertPrincipalInOrg(principal, ctx.db.query.bind(ctx.db));
-          const body = createSetupBody.parse(await c.req.json());
+          const body = decodeOrThrow(CreateSetupBodySchema, await c.req.json());
           await assertCanManageSetup(principal, body.humanActorId, ctx.service.checkGrant.bind(ctx.service));
           const human = await ctx.db.query<{ id: string }>(
             "SELECT id FROM actors WHERE id=? AND org_id=? AND type='human' LIMIT 1",
@@ -430,7 +434,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
             payload: {},
             timeoutMs: requestTimeoutMs,
           });
-          const bot = extractTelegramResult(getMePayload, telegramGetMeResultSchema, "getMe");
+          const bot = extractTelegramResult(getMePayload, TelegramGetMeResultSchema, "getMe");
           const setupId = randomUUID().replaceAll("-", "");
           const now = new Date().toISOString();
           const secretSalt = randomBytes(16).toString("hex");
@@ -445,7 +449,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
               body.humanActorId,
               body.channelId,
               encryptToken(body.botToken, encryptionKey),
-              bot.id,
+              String(bot.id),
               bot.username ?? null,
               "pending_bind",
               null,
@@ -481,7 +485,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
             status: "pending_bind",
             webhookUrl,
             bot: {
-              id: bot.id,
+              id: String(bot.id),
               username: bot.username ?? null,
             },
           });
@@ -528,7 +532,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
         }
         try {
           await assertPrincipalInOrg(principal, ctx.db.query.bind(ctx.db));
-          const params = setupIdParam.parse(c.req.param());
+          const params = decodeOrThrow(SetupIdParamSchema, c.req.param());
           const setup = await loadSetup(params.setupId);
           if (!setup || setup.org_id !== principal.orgId) {
             return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);
@@ -547,7 +551,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
         }
         try {
           await assertPrincipalInOrg(principal, ctx.db.query.bind(ctx.db));
-          const params = setupIdParam.parse(c.req.param());
+          const params = decodeOrThrow(SetupIdParamSchema, c.req.param());
           const setup = await loadSetup(params.setupId);
           if (!setup || setup.org_id !== principal.orgId) {
             return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);
@@ -588,7 +592,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
         }
         try {
           await assertPrincipalInOrg(principal, ctx.db.query.bind(ctx.db));
-          const params = setupIdParam.parse(c.req.param());
+          const params = decodeOrThrow(SetupIdParamSchema, c.req.param());
           const setup = await loadSetup(params.setupId);
           if (!setup || setup.org_id !== principal.orgId) {
             return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);
@@ -621,11 +625,11 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
       });
 
       ctx.app.post(`${mountPath}/webhook/:setupId`, async (c) => {
-        const params = setupIdParam.safeParse(c.req.param());
-        if (!params.success) {
+        const params = Schema.decodeUnknownResult(SetupIdParamSchema)(c.req.param());
+        if (Result.isFailure(params)) {
           return c.json({ error: "invalid setup id", code: "VALIDATION" }, 400);
         }
-        const setup = await loadSetup(params.data.setupId);
+        const setup = await loadSetup(params.success.setupId);
         if (!setup) {
           return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);
         }
@@ -643,9 +647,9 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
           return c.json({ error: "invalid webhook secret", code: "UNAUTHORIZED" }, 401);
         }
 
-        let parsedUpdate: z.infer<typeof telegramUpdateSchema>;
+        let parsedUpdate: typeof TelegramUpdateSchema.Type;
         try {
-          parsedUpdate = telegramUpdateSchema.parse(await c.req.json());
+          parsedUpdate = decodeOrThrow(TelegramUpdateSchema, await c.req.json());
         } catch {
           return c.json({ ok: true, ignored: true, reason: "invalid-update-shape" }, 200);
         }
@@ -700,7 +704,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
             return c.json({ ok: true, ignored: true, reason: "missing-text" });
           }
 
-          const chatId = inboundMessage.chat.id;
+          const chatId = String(inboundMessage.chat.id);
           if (!setup.bound_chat_id) {
             if (setup.auto_bind_on_first_message !== 1) {
               await finish("denied", { error: "auto-bind-disabled" });
@@ -851,12 +855,12 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
             payload: { chat_id: setup.bound_chat_id, text },
             timeoutMs: requestTimeoutMs,
           });
-          const sent = extractTelegramResult(responsePayload, telegramSendMessageResultSchema, "sendMessage");
+          const sent = extractTelegramResult(responsePayload, TelegramSendMessageResultSchema, "sendMessage");
           await ctx.db.query(
             `UPDATE telegram_bridge_outbound_deliveries
                SET telegram_message_id=?, attempt_count=attempt_count+1, status='sent', last_error=NULL, updated_at=?
              WHERE setup_id=? AND source_message_id=?`,
-            [sent.message_id, new Date().toISOString(), setup.id, messageId],
+            [String(sent.message_id), new Date().toISOString(), setup.id, messageId],
           );
         } catch (error) {
           const reason = error instanceof Error ? error.message : String(error);

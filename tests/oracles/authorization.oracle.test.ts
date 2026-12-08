@@ -2,7 +2,7 @@ import { array, constant, constantFrom, oneof, record } from "fast-check";
 import type { Arbitrary } from "fast-check";
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import type { Observation } from "@tanstack/oracles";
-import { z } from "zod";
+import { Result, Schema } from "effect";
 import { createServiceHarness } from "../helpers/harness.js";
 import { PermissionError } from "../../src/index.js";
 import type { MessageLayer, Principal } from "../../src/index.js";
@@ -31,22 +31,22 @@ type AuthStepObs =
   | { step: number; kind: "revokeAll"; count: number }
   | { step: number; kind: "openAndConcurrentResolve"; successes: number; grantsCreated: number };
 
-const AuthStepObsArraySchema = z.array(
-  z.discriminatedUnion("kind", [
-    z.object({ step: z.number(), kind: z.literal("grant"), outcome: z.enum(["ok", "denied"]) }),
-    z.object({
-      step: z.number(),
-      kind: z.literal("append"),
-      outcome: z.enum(["ok", "idempotent", "denied"]),
-      seq: z.number().optional(),
+const AuthStepObsArraySchema = Schema.Array(
+  Schema.Union([
+    Schema.Struct({ step: Schema.Finite, kind: Schema.Literal("grant"), outcome: Schema.Literals(["ok", "denied"]) }),
+    Schema.Struct({
+      step: Schema.Finite,
+      kind: Schema.Literal("append"),
+      outcome: Schema.Literals(["ok", "idempotent", "denied"]),
+      seq: Schema.optional(Schema.Finite),
     }),
-    z.object({ step: z.number(), kind: z.literal("checkGrant"), hasGrant: z.boolean() }),
-    z.object({ step: z.number(), kind: z.literal("revokeAll"), count: z.number() }),
-    z.object({
-      step: z.number(),
-      kind: z.literal("openAndConcurrentResolve"),
-      successes: z.number(),
-      grantsCreated: z.number(),
+    Schema.Struct({ step: Schema.Finite, kind: Schema.Literal("checkGrant"), hasGrant: Schema.Boolean }),
+    Schema.Struct({ step: Schema.Finite, kind: Schema.Literal("revokeAll"), count: Schema.Finite }),
+    Schema.Struct({
+      step: Schema.Finite,
+      kind: Schema.Literal("openAndConcurrentResolve"),
+      successes: Schema.Finite,
+      grantsCreated: Schema.Finite,
     }),
   ]),
 );
@@ -371,13 +371,13 @@ const corruptAuthOutcomes = (trace: readonly Observation[]): Observation[] =>
       return obs;
     }
 
-    const parsed = AuthStepObsArraySchema.safeParse(obs.value);
+    const parsed = Schema.decodeUnknownResult(AuthStepObsArraySchema)(obs.value);
 
-    if (!parsed.success) {
+    if (Result.isFailure(parsed)) {
       return obs;
     }
 
-    const updated = parsed.data.map((row) =>
+    const updated = parsed.success.map((row) =>
       row.kind === "checkGrant"
         ? { step: row.step, kind: row.kind, hasGrant: true }
         : row,

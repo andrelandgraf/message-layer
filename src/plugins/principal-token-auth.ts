@@ -1,8 +1,9 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Socket } from "node:net";
+import { Result, Schema } from "effect";
 import type { ServerPlugin } from "../plugins.js";
-import { principalSchema, type Principal } from "../types.js";
+import { PrincipalSchema, type Principal } from "../types.js";
 
 /**
  * principal-token-auth
@@ -172,8 +173,14 @@ function claimsToPrincipal(claims: DecodedClaims): Principal | null {
     scopes: claims.scp,
     provider: claims.pvd,
   };
-  const result = principalSchema.safeParse(candidate);
-  return result.success ? result.data : null;
+  const result = Schema.decodeUnknownResult(PrincipalSchema)(candidate);
+  if (Result.isFailure(result)) return null;
+  return {
+    actorId: result.success.actorId,
+    orgId: result.success.orgId,
+    scopes: [...result.success.scopes],
+    provider: result.success.provider,
+  };
 }
 
 /**

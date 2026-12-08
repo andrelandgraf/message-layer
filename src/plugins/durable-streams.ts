@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
+import { Result, Schema } from "effect";
+import { parsePrincipalHeader } from "../http/helpers.js";
 import { deriveStorageKey } from "../storage.js";
 import {
+  JsonRecordSchema,
   PermissionError,
+  StreamTypeSchema,
   ValidationError,
-  principalSchema,
-  streamTypeSchema,
   type Principal,
   type StreamType,
 } from "../types.js";
@@ -35,34 +36,35 @@ type DurableChunkRow = {
   created_at: string;
 };
 
-const createStreamBody = z.object({
-  targetStreamId: z.string().min(1).optional(),
-  targetStreamType: streamTypeSchema.optional(),
-  contentType: z.string().min(1).max(120).optional(),
-  metadata: z.record(z.unknown()).optional(),
+const CreateStreamBodySchema = Schema.Struct({
+  targetStreamId: Schema.optional(Schema.String.check(Schema.isMinLength(1))),
+  targetStreamType: Schema.optional(StreamTypeSchema),
+  contentType: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
+  metadata: Schema.optional(JsonRecordSchema),
 });
 
-const appendChunksBody = z.object({
-  chunks: z.array(z.object({ text: z.string() })).min(1),
+const AppendChunksBodySchema = Schema.Struct({
+  chunks: Schema.Array(Schema.Struct({ text: Schema.String })).check(Schema.isMinLength(1)),
 });
 
-const closeBody = z.object({
-  reason: z.string().max(500).optional(),
+const CloseBodySchema = Schema.Struct({
+  reason: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
 });
 
-const commitBody = z.object({
-  idempotencyKey: z.string().min(1).max(120).optional(),
+const CommitBodySchema = Schema.Struct({
+  idempotencyKey: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
 });
+
+function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
+  const result = Schema.decodeUnknownResult(schema)(input);
+  if (Result.isFailure(result)) {
+    throw new ValidationError("invalid request");
+  }
+  return result.success;
+}
 
 function parsePrincipal(headerValue: string | undefined): Principal | null {
-  if (!headerValue) return null;
-  try {
-    const parsed = JSON.parse(headerValue);
-    const result = principalSchema.safeParse(parsed);
-    return result.success ? result.data : null;
-  } catch {
-    return null;
-  }
+  return parsePrincipalHeader(headerValue);
 }
 
 function safeJson(raw: string): Record<string, unknown> {
@@ -103,7 +105,7 @@ function errorResponse(error: unknown): Response {
       { status: 403, headers: { "content-type": "application/json" } },
     );
   }
-  if (error instanceof ValidationError || error instanceof z.ZodError) {
+  if (error instanceof ValidationError) {
     return new Response(
       JSON.stringify({ error: "invalid request", code: "VALIDATION" }),
       { status: 400, headers: { "content-type": "application/json" } },
@@ -302,7 +304,7 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
         }
         try {
           await assertPrincipalInOrg(principal, ctx.db.query.bind(ctx.db));
-          const body = createStreamBody.parse(await c.req.json().catch(() => ({})));
+          const body = decodeOrThrow(CreateStreamBodySchema, await c.req.json().catch(() => ({})));
           if ((body.targetStreamId && !body.targetStreamType) || (!body.targetStreamId && body.targetStreamType)) {
             throw new ValidationError(
               "targetStreamId and targetStreamType must be provided together",
@@ -397,28 +399,38 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
           if (row.status !== "open") {
             throw new ValidationError("stream is closed");
           }
-          const body = appendChunksBody.parse(await c.req.json());
-          let nextOffset = Number(row.latest_offset ?? 0);
+          const body = decodeOrThrow(AppendChunksBodySchema, await c.req.json());
           const now = new Date().toISOString();
-          for (const chunk of body.chunks) {
-            nextOffset += 1;
-            await ctx.db.query(
-              `INSERT INTO durable_stream_chunks(id,stream_id,org_id,chunk_offset,chunk_text,created_at)
-               VALUES (?,?,?,?,?,?)`,
-              [
-                randomUUID().replaceAll("-", ""),
-                streamId,
-                principal.orgId,
-                nextOffset,
-                chunk.text,
-                now,
-              ],
+          const nextOffset = await ctx.db.tx(async (tx) => {
+            const locked = await loadStream(tx.query.bind(tx), streamId);
+            if (!locked) {
+              throw new ValidationError("stream not found");
+            }
+            if (locked.status !== "open") {
+              throw new ValidationError("stream is closed");
+            }
+            let offset = Number(locked.latest_offset ?? 0);
+            for (const chunk of body.chunks) {
+              offset += 1;
+              await tx.query(
+                `INSERT INTO durable_stream_chunks(id,stream_id,org_id,chunk_offset,chunk_text,created_at)
+                 VALUES (?,?,?,?,?,?)`,
+                [
+                  randomUUID().replaceAll("-", ""),
+                  streamId,
+                  principal.orgId,
+                  offset,
+                  chunk.text,
+                  now,
+                ],
+              );
+            }
+            await tx.query(
+              "UPDATE durable_streams SET latest_offset=?, updated_at=? WHERE id=?",
+              [offset, now, streamId],
             );
-          }
-          await ctx.db.query(
-            "UPDATE durable_streams SET latest_offset=?, updated_at=? WHERE id=?",
-            [nextOffset, now, streamId],
-          );
+            return offset;
+          });
           notify(streamId);
           return c.json({
             durableStreamId: streamId,
@@ -610,7 +622,7 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
             row,
             ctx.service.checkGrant.bind(ctx.service),
           );
-          closeBody.parse(await c.req.json().catch(() => ({})));
+          decodeOrThrow(CloseBodySchema, await c.req.json().catch(() => ({})));
           if (row.status === "closed" || row.status === "committed") {
             return c.json({
               durableStreamId: streamId,
@@ -665,7 +677,7 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
             );
           }
 
-          const body = commitBody.parse(await c.req.json().catch(() => ({})));
+          const body = decodeOrThrow(CommitBodySchema, await c.req.json().catch(() => ({})));
           if (row.committed_message_id) {
             return c.json({
               durableStreamId: streamId,

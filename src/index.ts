@@ -7,6 +7,23 @@ export * from "./types.js";
 export {
   MessageLayer,
   MessageLayerService,
+  buildMessageLayerLive,
+  ArtifactService,
+  AuditService,
+  BlobStorageService,
+  ChannelService,
+  ClientService,
+  CommandService,
+  DatabaseService,
+  EventBusService,
+  EventEmitterService,
+  GrantService,
+  MessageService,
+  OrgService,
+  PermissionRequestService,
+  PrivacyService,
+  RuntimeClockId,
+  type MessageLayerServices,
   type MessageLayerOptions,
   type AppendMessageInput,
   type AppendMessageResult,
@@ -18,6 +35,6 @@ export {
   stableJson,
   parseJsonRecord,
 } from "./service.js";
-export { createApp } from "./http.js";
+export { createApp, MessageLayerHttpApp, toEffectWebHandler } from "./http.js";
 export { attachWebSocketServer, type WebSocketServerHandle } from "./ws.js";
 export { startServer, type RunningServer } from "./server-runtime.js";

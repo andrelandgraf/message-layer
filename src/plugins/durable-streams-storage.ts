@@ -30,12 +30,13 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { z } from "zod";
+import { Result, Schema } from "effect";
+import { parsePrincipalHeader } from "../http/helpers.js";
 import {
+  JsonRecordSchema,
   PermissionError,
+  StreamTypeSchema,
   ValidationError,
-  principalSchema,
-  streamTypeSchema,
   type Principal,
   type StreamType,
 } from "../types.js";
@@ -86,30 +87,38 @@ type DssStreamRow = {
   closed_at: string | null;
 };
 
-// ── Zod schemas ───────────────────────────────────────────────────────────────
+// ── Effect schemas ────────────────────────────────────────────────────────────
 
-const createStreamBody = z.object({
-  targetStreamId: z.string().min(1).optional(),
-  targetStreamType: streamTypeSchema.optional(),
-  contentType: z.string().min(1).max(120).optional(),
-  metadata: z.record(z.unknown()).optional(),
+const CreateStreamBodySchema = Schema.Struct({
+  targetStreamId: Schema.optional(Schema.String.check(Schema.isMinLength(1))),
+  targetStreamType: Schema.optional(StreamTypeSchema),
+  contentType: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
+  metadata: Schema.optional(JsonRecordSchema),
 });
 
-const appendChunksBody = z.object({
+const AppendChunksBodySchema = Schema.Struct({
   /**
    * Each chunk is a text string. For binary content, base64-encode it and
    * set `contentType` to the appropriate MIME type.
    */
-  chunks: z.array(z.object({ text: z.string() })).min(1),
+  chunks: Schema.Array(Schema.Struct({ text: Schema.String })).check(Schema.isMinLength(1)),
 });
 
-const commitBody = z.object({
-  idempotencyKey: z.string().min(1).max(120).optional(),
+const CommitBodySchema = Schema.Struct({
+  idempotencyKey: Schema.optional(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120))),
 });
 
-const closeBody = z.object({
-  reason: z.string().max(500).optional(),
+const CloseBodySchema = Schema.Struct({
+  reason: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
 });
+
+function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
+  const result = Schema.decodeUnknownResult(schema)(input);
+  if (Result.isFailure(result)) {
+    throw new ValidationError("invalid request");
+  }
+  return result.success;
+}
 
 // ── Storage key helpers ───────────────────────────────────────────────────────
 
@@ -125,20 +134,15 @@ function manifestKey(orgId: string, streamId: string): string {
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
 function parsePrincipal(headerValue: string | undefined): Principal | null {
-  if (!headerValue) return null;
-  try {
-    const parsed = JSON.parse(headerValue);
-    const result = principalSchema.safeParse(parsed);
-    return result.success ? result.data : null;
-  } catch {
-    return null;
-  }
+  return parsePrincipalHeader(headerValue);
 }
 
-function safeJson(raw: string): Record<string, unknown> {
+import type { JsonObject } from "../core/schemas.js";
+
+function safeJson(raw: string): JsonObject {
   try {
     const p = JSON.parse(raw) as unknown;
-    return p && typeof p === "object" ? (p as Record<string, unknown>) : {};
+    return p && typeof p === "object" && !Array.isArray(p) ? (p as JsonObject) : {};
   } catch {
     return {};
   }
@@ -151,12 +155,8 @@ function errorResponse(error: unknown): Response {
       headers: { "content-type": "application/json" },
     });
   }
-  if (error instanceof ValidationError || error instanceof z.ZodError) {
-    const msg =
-      error instanceof z.ZodError
-        ? error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ")
-        : error.message;
-    return new Response(JSON.stringify({ error: msg, code: "VALIDATION" }), {
+  if (error instanceof ValidationError) {
+    return new Response(JSON.stringify({ error: error.message, code: "VALIDATION" }), {
       status: 400,
       headers: { "content-type": "application/json" },
     });
@@ -280,7 +280,7 @@ export function durableStreamsStoragePlugin(
         if (!principal) return c.json({ error: "missing or invalid principal", code: "UNAUTHORIZED" }, 401);
         try {
           await assertPrincipalInOrg(principal);
-          const body = createStreamBody.parse(await c.req.json().catch(() => ({})));
+          const body = decodeOrThrow(CreateStreamBodySchema, await c.req.json().catch(() => ({})));
           if (
             (body.targetStreamId && !body.targetStreamType) ||
             (!body.targetStreamId && body.targetStreamType)
@@ -357,26 +357,45 @@ export function durableStreamsStoragePlugin(
           await assertWriteAccess(row, principal);
           if (row.status !== "open") throw new ValidationError("stream is closed");
 
-          const body = appendChunksBody.parse(await c.req.json());
-          let offset = Number(row.chunk_count);
-          let totalBytes = Number(row.byte_count);
+          const body = decodeOrThrow(AppendChunksBodySchema, await c.req.json());
           const now = new Date().toISOString();
+          const result = await ctx.db.tx(async (tx) => {
+            const lockedRes = await tx.query<DssStreamRow>(
+              `SELECT id,org_id,actor_id,target_stream_id,target_stream_type,
+                      content_type,chunk_count,byte_count,status,committed_message_id,
+                      metadata_json,created_at,updated_at,closed_at
+                 FROM dss_streams WHERE id=? LIMIT 1`,
+              [streamId],
+            );
+            const locked = lockedRes.rows[0];
+            if (!locked) throw new ValidationError("stream not found");
+            if (locked.status !== "open") throw new ValidationError("stream is closed");
 
-          for (const chunk of body.chunks) {
-            offset += 1;
-            const bytes = Buffer.from(chunk.text, "utf8");
-            await storage.put(chunkKey(principal.orgId, streamId, offset), bytes, {
-              contentType: row.content_type,
-            });
-            totalBytes += bytes.byteLength;
-          }
+            let offset = Number(locked.chunk_count);
+            let totalBytes = Number(locked.byte_count);
 
-          await ctx.db.query(
-            "UPDATE dss_streams SET chunk_count=?, byte_count=?, updated_at=? WHERE id=?",
-            [offset, totalBytes, now, streamId],
-          );
+            for (const chunk of body.chunks) {
+              offset += 1;
+              const bytes = Buffer.from(chunk.text, "utf8");
+              await storage.put(chunkKey(principal.orgId, streamId, offset), bytes, {
+                contentType: locked.content_type,
+              });
+              totalBytes += bytes.byteLength;
+            }
+
+            await tx.query(
+              "UPDATE dss_streams SET chunk_count=?, byte_count=?, updated_at=? WHERE id=?",
+              [offset, totalBytes, now, streamId],
+            );
+            return { offset, totalBytes };
+          });
           notify(streamId);
-          return c.json({ durableStreamId: streamId, appended: body.chunks.length, offset, byteCount: totalBytes });
+          return c.json({
+            durableStreamId: streamId,
+            appended: body.chunks.length,
+            offset: result.offset,
+            byteCount: result.totalBytes,
+          });
         } catch (err) {
           return errorResponse(err);
         }
@@ -523,7 +542,7 @@ export function durableStreamsStoragePlugin(
           const row = await loadStream(streamId);
           if (!row) return c.json({ error: "stream not found", code: "NOT_FOUND" }, 404);
           await assertWriteAccess(row, principal);
-          closeBody.parse(await c.req.json().catch(() => ({})));
+          decodeOrThrow(CloseBodySchema, await c.req.json().catch(() => ({})));
 
           if (row.status !== "open") {
             return c.json({ durableStreamId: streamId, status: row.status, chunkCount: row.chunk_count });
@@ -575,7 +594,7 @@ export function durableStreamsStoragePlugin(
           if (!row.target_stream_id || !row.target_stream_type) {
             throw new ValidationError("stream has no target stream for commit");
           }
-          const body = commitBody.parse(await c.req.json().catch(() => ({})));
+          const body = decodeOrThrow(CommitBodySchema, await c.req.json().catch(() => ({})));
 
           // Idempotent: already committed
           if (row.committed_message_id) {
