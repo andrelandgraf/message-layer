@@ -4,11 +4,13 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
   MessageLayer,
+  NotFoundError,
+  PermissionError,
   ValidationError,
   createPgliteDatabase,
 } from "../../src/index.js";
 import type { Principal } from "../../src/index.js";
-import { encodeQueryCursor, canonicalCommandName } from "../../src/core/messages-query-validation.js";
+import { encodeQueryCursor } from "../../src/core/messages-query-validation.js";
 import { createServiceHarness } from "../helpers/harness.js";
 
 const ADMIN_SCOPES = [
@@ -110,8 +112,8 @@ describe("cross-stream message query & unread summary oracles", () => {
           try {
             await service.assertCanReadStream(principal, stream.id, stream.type);
             expectedReadable.add(stream.id);
-          } catch {
-            // unreadable stream must not appear in queryMessages or getUnreadSummary
+          } catch (error) {
+            expect(error instanceof PermissionError || error instanceof NotFoundError).toBe(true);
           }
         }
 
@@ -304,7 +306,7 @@ describe("cross-stream message query & unread summary oracles", () => {
       // Combined commandOwnerActorId + commandName matches ONLY the SAME command row (m5, NOT m3!)
       const botADeploy = await service.queryMessages(pBotA, {
         commandOwnerActorId: botA,
-        commandName: "botA:deploy",
+        commandName: "deploy",
       });
       expect(botADeploy.messages.map((m) => m.id)).toEqual([m5.messageId]);
 
@@ -431,7 +433,7 @@ describe("cross-stream message query & unread summary oracles", () => {
       const m2 = await service.appendMessage(pAdmin, {
         streamId: ch1,
         streamType: "channel",
-        parts: [{ type: "command", payload: { command: "ship", args: {} } }],
+        parts: [{ type: "command", payload: { command: "\tship\n", args: {} } }],
         idempotencyKey: "k2",
       });
 
@@ -463,11 +465,6 @@ describe("cross-stream message query & unread summary oracles", () => {
         "SELECT org_id, message_id, stream_id, part_index, target_kind, target_actor_id, command_id, command_name FROM message_targets ORDER BY message_id, part_index, target_kind",
       );
       expect(afterRows.rows).toEqual(beforeRows.rows);
-
-      // Verify canonicalCommandName edge cases
-      expect(canonicalCommandName("deploy")).toBe("deploy");
-      expect(canonicalCommandName(" bot : deploy ")).toBe("deploy");
-      expect(canonicalCommandName(":leading")).toBe(":leading");
 
       // Redact m1 -> removes message_targets & hides from default query, shows tombstone if includeRedacted: true
       await service.redactMessage(pAdmin, m1.messageId, "cleanup");
@@ -506,13 +503,11 @@ describe("cross-stream message query & unread summary oracles", () => {
     }
   });
 
-  it("paginates completely in asc and desc order even with identical timestamps and validates all inputs", async () => {
-    const fixedNow = new Date("2026-06-01T12:00:00.000Z");
+  it("paginates completely in asc and desc order across identical and distinct timestamps and validates all inputs", async () => {
+    let currentTimeMs = Date.parse("2026-06-01T12:00:00.000Z");
     const db = await createPgliteDatabase("memory://");
-    let tick = 0;
     const service = new MessageLayer(db, {
-      // First 3 messages share identical timestamps; next 2 advance by 1 second
-      now: () => new Date(fixedNow.getTime() + (tick++ < 6 ? 0 : 1000)),
+      now: () => new Date(currentTimeMs),
     });
 
     try {
@@ -525,7 +520,12 @@ describe("cross-stream message query & unread summary oracles", () => {
       await service.createGrant(pAlice, actor, "channel", chA, "message:append");
       await service.createGrant(pAlice, actor, "channel", chB, "message:append");
 
-      for (let i = 0; i < 5; i++) {
+      // Messages 0,1,2 share t0 (tie-breaking on id); messages 3 and 4 advance to t0+1s and t0+2s
+      const offsetsMs = [0, 0, 0, 1000, 2000];
+      const baseMs = currentTimeMs;
+
+      for (const [i, offset] of offsetsMs.entries()) {
+        currentTimeMs = baseMs + offset;
         await service.appendMessage(pAlice, {
           streamId: i % 2 === 0 ? chA : chB,
           streamType: "channel",
@@ -537,6 +537,7 @@ describe("cross-stream message query & unread summary oracles", () => {
       for (const order of ["asc", "desc"] as const) {
         const full = await service.queryMessages(pAlice, { order, limit: 50 });
         expect(full.messages).toHaveLength(5);
+        expect(new Set(full.messages.map((m) => m.createdAt)).size).toBe(3);
         expect(full.hasMore).toBe(false);
         expect(full.nextCursor).toBeNull();
 
@@ -594,12 +595,18 @@ describe("cross-stream message query & unread summary oracles", () => {
       await expect(service.queryMessages(pAlice, { since: "not-a-date" })).rejects.toBeInstanceOf(
         ValidationError,
       );
+      await expect(
+        service.queryMessages(pAlice, { since: "June 1, 2026" }),
+      ).rejects.toBeInstanceOf(ValidationError);
       await expect(service.queryMessages(pAlice, { channelId: "   " })).rejects.toBeInstanceOf(
         ValidationError,
       );
-      await expect(service.queryMessages(pAlice, { commandName: "bot:   " })).rejects.toBeInstanceOf(
+      await expect(service.queryMessages(pAlice, { commandName: "   " })).rejects.toBeInstanceOf(
         ValidationError,
       );
+      await expect(
+        service.queryMessages(pAlice, { commandName: "bot:deploy" }),
+      ).rejects.toBeInstanceOf(ValidationError);
       await expect(service.queryMessages(pAlice, { streamIds: ["  "] })).rejects.toBeInstanceOf(
         ValidationError,
       );

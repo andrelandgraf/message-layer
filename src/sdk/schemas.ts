@@ -135,16 +135,10 @@ export const MessageRecordSchema = Schema.Struct({
 });
 
 export const QueriedMessageRecordSchema = Schema.Struct({
-  id: Schema.String,
+  ...MessageRecordSchema.fields,
   streamId: Schema.String,
   streamType: StreamTypeSchema,
   channelId: Schema.String,
-  streamSeq: Schema.Finite,
-  actorId: Schema.String,
-  createdAt: Schema.String,
-  redacted: Schema.Boolean,
-  redactedAt: NullableString,
-  parts: Schema.Array(MessageRecordPartSchema).pipe(Schema.mutable),
 });
 
 export const QueryMessagesResponseSchema = Schema.Struct({

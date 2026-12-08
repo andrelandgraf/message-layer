@@ -65,12 +65,8 @@ export type ValidatedUnreadSummaryOptions = ValidatedMessageQueryFilter & {
   readonly limit: number;
 };
 
-export const canonicalCommandName = (raw: string): string => {
-  const trimmed = raw.trim();
-  const colonIdx = trimmed.indexOf(":");
-
-  return colonIdx > 0 ? trimmed.slice(colonIdx + 1).trim() : trimmed;
-};
+const ISO_TIMESTAMP_PATTERN =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 export const encodeQueryCursor = (payload: QueryCursorPayload): string =>
   Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -131,15 +127,43 @@ const validateOptionalIsoTimestamp = (
     return Effect.undefined;
   }
 
-  const parsed = Date.parse(value);
+  const trimmed = value.trim();
+  const parsed = ISO_TIMESTAMP_PATTERN.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
 
   if (Number.isNaN(parsed)) {
     return Effect.fail(
-      ValidationFailedError.make({ message: `${name} must be a valid ISO-8601 timestamp` }),
+      ValidationFailedError.make({
+        message: `${name} must be a valid ISO-8601 timestamp with timezone`,
+      }),
     );
   }
 
   return Effect.succeed(new Date(parsed).toISOString());
+};
+
+const validateOptionalCommandName = (
+  value: string | undefined,
+): Effect.Effect<string | undefined, ValidationFailedError> => {
+  if (value === undefined) {
+    return Effect.undefined;
+  }
+
+  const trimmed = value.trim();
+
+  if (trimmed.length === 0) {
+    return Effect.fail(ValidationFailedError.make({ message: "commandName must be non-empty" }));
+  }
+
+  if (trimmed.includes(":")) {
+    return Effect.fail(
+      ValidationFailedError.make({
+        message:
+          "commandName must not include an owner prefix; pass commandOwnerActorId to filter by owner",
+      }),
+    );
+  }
+
+  return Effect.succeed(trimmed);
 };
 
 const validateLimit = (
@@ -263,15 +287,7 @@ export const validateMessageQueryFilter = (
       "commandOwnerActorId",
     );
 
-    const rawCommandName = yield* validateOptionalNonEmptyString(filter.commandName, "commandName");
-
-    const commandName =
-      rawCommandName === undefined
-        ? undefined
-        : yield* validateOptionalNonEmptyString(
-            canonicalCommandName(rawCommandName),
-            "commandName",
-          );
+    const commandName = yield* validateOptionalCommandName(filter.commandName);
 
     const targetActorId = yield* validateOptionalNonEmptyString(
       filter.targetActorId,

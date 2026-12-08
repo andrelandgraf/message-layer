@@ -31,6 +31,7 @@ export type MentionPartInput = {
 
 export type CommandPartInput = {
   readonly command: string;
+  readonly commandName: string;
   readonly args: JsonObject;
   readonly invocationId: string | null;
   readonly partIndex: number;
@@ -112,7 +113,7 @@ const resolveLongFormCommand = (
     );
 
     if (ownerRow === null) {
-      return { commandId: null, ownerActorId: null };
+      return { commandId: null, ownerActorId: null, commandName: cmdName };
     }
 
     const cmdRow = yield* db.queryRowOne(
@@ -125,8 +126,8 @@ const resolveLongFormCommand = (
     );
 
     return cmdRow === null
-      ? { commandId: null, ownerActorId: null }
-      : { commandId: cmdRow.id, ownerActorId: cmdRow.owner_actor_id };
+      ? { commandId: null, ownerActorId: null, commandName: cmdName }
+      : { commandId: cmdRow.id, ownerActorId: cmdRow.owner_actor_id, commandName: cmdName };
   });
 
 const resolveSingleCommand = (
@@ -174,8 +175,8 @@ const resolveSingleCommand = (
     const single = candidates.at(0);
 
     return single === undefined
-      ? { commandId: null, ownerActorId: null }
-      : { commandId: single.id, ownerActorId: single.owner_actor_id };
+      ? { commandId: null, ownerActorId: null, commandName: rawCommand }
+      : { commandId: single.id, ownerActorId: single.owner_actor_id, commandName: rawCommand };
   });
 
 export const collectCommandParts = (
@@ -225,6 +226,7 @@ export const collectCommandParts = (
 
       out.push({
         command: rawCommand,
+        commandName: resolved.commandName,
         args,
         invocationId,
         partIndex,

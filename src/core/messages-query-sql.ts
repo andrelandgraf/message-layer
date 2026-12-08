@@ -143,7 +143,7 @@ const pushTargetPredicates = (
 
   if (filter.targetActorId !== undefined) {
     clauses.push(
-      "EXISTS (SELECT 1 FROM message_targets mt WHERE mt.org_id = m.org_id AND mt.message_id = m.id AND mt.target_kind IN ('mention', 'command') AND mt.target_actor_id = ?)",
+      "EXISTS (SELECT 1 FROM message_targets mt WHERE mt.org_id = m.org_id AND mt.message_id = m.id AND mt.target_actor_id = ?)",
     );
     params.push(filter.targetActorId);
   }

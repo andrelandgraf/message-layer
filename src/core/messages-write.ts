@@ -2,7 +2,6 @@ import { Effect, Schema } from "effect";
 import type { SqlTransaction } from "./db.js";
 import { PermissionDeniedError } from "./errors.js";
 import type { CommandPartInput, MentionPartInput } from "./messages-parts.js";
-import { canonicalCommandName } from "./messages-query-validation.js";
 import type { MessageDeps } from "./messages-read.js";
 import type { MessagePart, Principal, StreamType } from "./schemas.js";
 import type { AppendMessageInput, AppendMessageSuccess, DomainEvent } from "./types.js";
@@ -248,7 +247,7 @@ const insertMessageTargetsInTx = (
               command.partIndex,
               command.ownerActorId,
               command.commandId,
-              canonicalCommandName(command.command),
+              command.commandName,
             ],
           );
         }),

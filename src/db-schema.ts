@@ -224,50 +224,48 @@ SELECT mp.id || ':mention',
        m.stream_id,
        mp.part_index,
        'mention',
-       NULLIF(TRIM((mp.payload_json::jsonb)->>'actorId'), ''),
+       NULLIF(BTRIM((mp.payload_json::jsonb)->>'actorId', E' \t\n\r'), ''),
        NULL,
        NULL
 FROM message_parts mp
 INNER JOIN messages m ON m.id = mp.message_id
 WHERE mp.part_type = 'mention'
-  AND NULLIF(TRIM((mp.payload_json::jsonb)->>'actorId'), '') IS NOT NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM message_targets mt
-    WHERE mt.message_id = mp.message_id AND mt.part_index = mp.part_index AND mt.target_kind = 'mention'
-  )
-ON CONFLICT (message_id, part_index, target_kind) DO NOTHING;
+  AND NULLIF(BTRIM((mp.payload_json::jsonb)->>'actorId', E' \t\n\r'), '') IS NOT NULL
+ON CONFLICT DO NOTHING;
 
 INSERT INTO message_targets(id,org_id,message_id,stream_id,part_index,target_kind,target_actor_id,command_id,command_name)
-SELECT mp.id || ':command',
-       m.org_id,
-       mp.message_id,
-       m.stream_id,
-       mp.part_index,
+SELECT src.target_id,
+       src.org_id,
+       src.message_id,
+       src.stream_id,
+       src.part_index,
        'command',
-       NULLIF((e.payload_json::jsonb)->>'ownerActorId', ''),
-       NULLIF((e.payload_json::jsonb)->>'commandId', ''),
-       CASE
-         WHEN POSITION(':' IN TRIM((mp.payload_json::jsonb)->>'command')) > 1
-           THEN NULLIF(TRIM(SUBSTRING(TRIM((mp.payload_json::jsonb)->>'command') FROM POSITION(':' IN TRIM((mp.payload_json::jsonb)->>'command')) + 1)), '')
-         ELSE NULLIF(TRIM((mp.payload_json::jsonb)->>'command'), '')
-       END
-FROM message_parts mp
-INNER JOIN messages m ON m.id = mp.message_id
-LEFT JOIN events e
-  ON e.stream_id = m.stream_id
- AND e.stream_seq = m.stream_seq
- AND e.org_id = m.org_id
- AND e.event_type = 'command.invoked'
- AND ((e.payload_json::jsonb)->>'partIndex')::integer = mp.part_index
-WHERE mp.part_type = 'command'
-  AND CASE
-        WHEN POSITION(':' IN TRIM((mp.payload_json::jsonb)->>'command')) > 1
-          THEN NULLIF(TRIM(SUBSTRING(TRIM((mp.payload_json::jsonb)->>'command') FROM POSITION(':' IN TRIM((mp.payload_json::jsonb)->>'command')) + 1)), '')
-        ELSE NULLIF(TRIM((mp.payload_json::jsonb)->>'command'), '')
-      END IS NOT NULL
-  AND NOT EXISTS (
-    SELECT 1 FROM message_targets mt
-    WHERE mt.message_id = mp.message_id AND mt.part_index = mp.part_index AND mt.target_kind = 'command'
-  )
-ON CONFLICT (message_id, part_index, target_kind) DO NOTHING;
+       src.owner_actor_id,
+       src.command_id,
+       src.canonical_name
+FROM (
+  SELECT mp.id || ':command' AS target_id,
+         m.org_id,
+         mp.message_id,
+         m.stream_id,
+         mp.part_index,
+         NULLIF((e.payload_json::jsonb)->>'ownerActorId', '') AS owner_actor_id,
+         NULLIF((e.payload_json::jsonb)->>'commandId', '') AS command_id,
+         CASE
+           WHEN POSITION(':' IN BTRIM((mp.payload_json::jsonb)->>'command', E' \t\n\r')) > 1
+             THEN NULLIF(BTRIM(SUBSTRING(BTRIM((mp.payload_json::jsonb)->>'command', E' \t\n\r') FROM POSITION(':' IN BTRIM((mp.payload_json::jsonb)->>'command', E' \t\n\r')) + 1), E' \t\n\r'), '')
+           ELSE NULLIF(BTRIM((mp.payload_json::jsonb)->>'command', E' \t\n\r'), '')
+         END AS canonical_name
+  FROM message_parts mp
+  INNER JOIN messages m ON m.id = mp.message_id
+  LEFT JOIN events e
+    ON e.stream_id = m.stream_id
+   AND e.stream_seq = m.stream_seq
+   AND e.org_id = m.org_id
+   AND e.event_type = 'command.invoked'
+   AND ((e.payload_json::jsonb)->>'partIndex')::integer = mp.part_index
+  WHERE mp.part_type = 'command'
+) src
+WHERE src.canonical_name IS NOT NULL
+ON CONFLICT DO NOTHING;
 `;
