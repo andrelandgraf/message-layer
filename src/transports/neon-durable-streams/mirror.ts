@@ -245,7 +245,7 @@ const runMirrorOperationEffect = (input: MirrorOperationInput): Effect.Effect<vo
         failedAttempts += 1;
 
         return Effect.annotateCurrentSpan({
-          retry_attempts: failedAttempts,
+          failed_attempts: failedAttempts,
           last_error: err.message,
         });
       }),

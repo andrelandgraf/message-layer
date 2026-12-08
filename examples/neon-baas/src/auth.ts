@@ -90,6 +90,7 @@ const isInvalidTokenError = (error: unknown): boolean =>
 
 export const createNeonAuthVerifier = (options: NeonAuthVerifierOptions): NeonAuthVerifier => {
   const customFetcher = options.fetch;
+
   const jwks = createRemoteJWKSet(new URL(options.jwksUrl), {
     cooldownDuration: options.refreshCooldownMs ?? 30_000,
     ...(customFetcher === undefined
