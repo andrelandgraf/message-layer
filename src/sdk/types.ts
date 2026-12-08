@@ -269,8 +269,11 @@ export type WebSocketHandle = {
 };
 
 export type MessageLayerClientOptions = {
+  /** Base URL of the message-layer HTTP server (e.g. `"http://localhost:3000"`). */
   readonly baseUrl: string;
+  /** Default principal sent in the `x-principal` header for authenticated requests. */
   readonly principal?: Principal;
+  /** Optional API key sent in `apiKeyHeader` (default `"x-api-key"`). */
   readonly apiKey?: string;
   readonly apiKeyHeader?: string;
   readonly fetch?: typeof globalThis.fetch;

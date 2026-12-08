@@ -136,14 +136,17 @@ export class MessageLayerClient {
     this.transport = new SdkTransport(options);
   }
 
+  /** Unauthenticated — no principal required. */
   async createOrg(name: string): Promise<{ orgId: string }> {
     return createOrgOp(this.transport, name);
   }
 
+  /** Requires `org:admin`. */
   async deleteOrg(orgId: string): Promise<void> {
     await deleteOrgOp(this.transport, orgId);
   }
 
+  /** Unauthenticated — no principal required. */
   async createActor(input: {
     readonly orgId: string;
     readonly displayName: string;

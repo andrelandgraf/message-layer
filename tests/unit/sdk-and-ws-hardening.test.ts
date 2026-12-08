@@ -106,23 +106,8 @@ describe("SDK decomposition, plugin validation, and WebSocket hardening", () => 
       const received: WebSocketEvent[] = [];
       const errors: Error[] = [];
 
-      const { promise, resolve } = Promise.withResolvers<void>();
-
-      const sub = client.subscribe(channelId, {
-        WebSocket: WebSocket as unknown as typeof globalThis.WebSocket,
-        fromSeq: 0,
-        onEvent: (event) => {
-          received.push(event);
-          if (received.some((e) => e.type === "membership.updated")) {
-            resolve();
-          }
-        },
-        onError: (err) => {
-          errors.push(err);
-        },
-      });
-
-      await new Promise((r) => setTimeout(r, 150));
+      const { promise: gotMessage, resolve: resolveMessage } = Promise.withResolvers<void>();
+      const { promise: gotMembership, resolve: resolveMembership } = Promise.withResolvers<void>();
 
       await client.appendMessage({
         streamId: channelId,
@@ -130,10 +115,35 @@ describe("SDK decomposition, plugin validation, and WebSocket hardening", () => 
         parts: [{ type: "text", payload: { text: "hello" } }],
         idempotencyKey: "k1",
       });
+
+      const sub = client.subscribe(channelId, {
+        fromSeq: 0,
+        onEvent: (event) => {
+          received.push(event);
+          if (event.type === "message.appended") {
+            resolveMessage();
+          }
+          if (event.type === "membership.updated") {
+            resolveMembership();
+          }
+        },
+        onError: (err) => {
+          errors.push(err);
+        },
+      });
+
+      // Wait until the replayed message arrives so the live bus subscription is registered.
+      await Promise.race([
+        gotMessage,
+        new Promise<void>((_, reject) =>
+          setTimeout(() => reject(new Error("timed out waiting for message.appended")), 3000),
+        ),
+      ]);
+
       await client.addChannelMember(channelId, bobId, "member");
 
       await Promise.race([
-        promise,
+        gotMembership,
         new Promise<void>((_, reject) =>
           setTimeout(() => reject(new Error("timed out waiting for membership.updated")), 3000),
         ),
@@ -172,6 +182,29 @@ describe("SDK decomposition, plugin validation, and WebSocket hardening", () => 
         MESSAGE_LAYER_CONFIG: "{not json",
       }),
     ).toThrow("MESSAGE_LAYER_CONFIG is not valid JSON");
+  });
+
+  test("health-meta plugin forwards includeAdapter option from plugin config", async () => {
+    const server = await startServer({
+      port: 0,
+      config: {
+        port: 0,
+        storage: { adapter: "pglite", path: "memory://" },
+        artifacts: { kind: "memory", maxBytes: 1024 * 1024 },
+        plugins: [{ name: "health-meta", options: { version: "1.2.3", includeAdapter: false } }],
+      },
+    });
+
+    try {
+      const res = await fetch(`${server.address}/health/meta`);
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as Record<string, unknown>;
+      expect(body.ok).toBe(true);
+      expect(body.version).toBe("1.2.3");
+      expect("adapter" in body).toBe(false);
+    } finally {
+      await server.close();
+    }
   });
 
   test("WebSocket allows custom plugin upgrade paths, returns 404 for unclaimed paths, and validates frames", async () => {

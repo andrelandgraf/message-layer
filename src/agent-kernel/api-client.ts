@@ -154,9 +154,9 @@ export class MessageLayerApiClient {
       body: JSON.stringify(body),
     });
 
-    if (!res.ok) {
-      const text = await res.text();
+    const text = await res.text();
 
+    if (!res.ok) {
       throw new Error(`HTTP ${res.status}: ${formatErrorPayload(text)}`);
     }
   }

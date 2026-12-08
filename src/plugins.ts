@@ -61,6 +61,7 @@ const RequestLoggingOptionsSchema = Schema.Struct({
 
 const HealthMetaOptionsSchema = Schema.Struct({
   version: Schema.optional(Schema.String),
+  includeAdapter: Schema.optional(Schema.Boolean),
 });
 
 const ApiKeyOptionsSchema = Schema.Struct({
