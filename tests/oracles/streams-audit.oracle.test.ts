@@ -130,22 +130,22 @@ const verifyDeleteChannelCleanup = async (ctx: IntegrityContext): Promise<number
   });
   await ctx.service.deleteChannel(ctx.admin, tempCh);
 
-  const cur = await ctx.service.db.query<{ cnt: string }>(
+  const cur = await ctx.service.db.query(
     "SELECT COUNT(*)::text AS cnt FROM cursors WHERE stream_id=?",
     [tempCh],
   );
 
-  const grants = await ctx.service.db.query<{ cnt: string }>(
+  const grants = await ctx.service.db.query(
     "SELECT COUNT(*)::text AS cnt FROM grants WHERE resource_type='channel' AND resource_id=?",
     [tempCh],
   );
 
-  const reqs = await ctx.service.db.query<{ cnt: string }>(
+  const reqs = await ctx.service.db.query(
     "SELECT COUNT(*)::text AS cnt FROM permission_requests WHERE resource_type='channel' AND resource_id=?",
     [tempCh],
   );
 
-  const arts = await ctx.service.db.query<{ cnt: string }>(
+  const arts = await ctx.service.db.query(
     "SELECT COUNT(*)::text AS cnt FROM artifacts WHERE stream_id=?",
     [tempCh],
   );
@@ -161,14 +161,14 @@ const verifyDeleteChannelCleanup = async (ctx: IntegrityContext): Promise<number
 const verifyTamperPrevHash = async (ctx: IntegrityContext): Promise<boolean> => {
   ctx.markReach("tampered-prev-hash");
 
-  const rows = await ctx.service.db.query<{ id: string }>(
+  const rows = await ctx.service.db.query(
     "SELECT id FROM audit_events WHERE org_id=? ORDER BY audit_seq ASC LIMIT 2",
     [ctx.orgId],
   );
 
   const secondRow = rows.rows.at(1);
 
-  if (secondRow !== undefined) {
+  if (secondRow !== undefined && typeof secondRow.id === "string") {
     await ctx.service.db.query("UPDATE audit_events SET prev_hash='tampered-link' WHERE id=?", [
       secondRow.id,
     ]);

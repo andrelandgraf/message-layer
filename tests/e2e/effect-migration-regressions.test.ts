@@ -309,14 +309,14 @@ describe("Effect v4 migration regressions and security fixes", () => {
         const acquired = await realDb.acquireTxClient();
         return {
           client: {
-            query: async <T extends Record<string, unknown>>(
+            query: async (
               sql: string,
               params?: readonly (string | number | null)[],
             ) => {
               if (failNextOrgDelete && sql.includes("DELETE FROM organizations")) {
                 throw new Error("simulated db failure during org delete");
               }
-              return acquired.client.query<T>(sql, params);
+              return acquired.client.query(sql, params);
             },
           },
           release: acquired.release,
@@ -543,16 +543,16 @@ describe("Effect v4 migration regressions and security fixes", () => {
         const acquired = await realDb.acquireTxClient();
         return {
           client: {
-            query: async <T extends Record<string, unknown>>(
+            query: async (
               sql: string,
-              params?: Array<string | number | null>,
+              params?: readonly (string | number | null)[],
             ) => {
               if (delayNextCommit && sql === "COMMIT") {
                 delayNextCommit = false;
                 resolveCommitReached();
                 await commitReleased;
               }
-              return acquired.client.query<T>(sql, params);
+              return acquired.client.query(sql, params);
             },
           },
           release: acquired.release,

@@ -370,12 +370,12 @@ describe("built-in plugins", () => {
       expect(telegramCalls.setWebhook).toHaveLength(1);
       expect(telegramCalls.setWebhook[0]?.url).toBe(setupJson.webhookUrl);
 
-      const saltRow = await harness.db.query<{ webhook_secret_salt: string }>(
+      const saltRow = await harness.db.query(
         "SELECT webhook_secret_salt FROM telegram_bridge_setups WHERE id=?",
         [setupJson.setupId],
       );
       const salt = saltRow.rows[0]?.webhook_secret_salt;
-      if (!salt) throw new Error("missing setup salt");
+      if (typeof salt !== "string" || !salt) throw new Error("missing setup salt");
       const secret = createHmac("sha256", signingKey)
         .update(`telegram:${setupJson.setupId}:${salt}`)
         .digest("hex");

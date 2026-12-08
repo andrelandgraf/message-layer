@@ -15,7 +15,7 @@ describe("service.createChannel", () => {
   test("creates a private channel + owner membership", async () => {
     const { admin } = await bootstrapOrg(harness.service);
     const channelId = await harness.service.createChannel(admin, "general");
-    const rows = await harness.db.query<{ visibility: string }>(
+    const rows = await harness.db.query(
       "SELECT visibility FROM channels WHERE id=?",
       [channelId],
     );
