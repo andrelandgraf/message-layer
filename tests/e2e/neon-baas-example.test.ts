@@ -32,8 +32,8 @@ const signJwt = (
 describe("e2e: examples/neon-baas full stack", () => {
   it("runs message-layer on Neon BaaS primitives with jose JWKS auth, idempotent identity provisioning, Durable Streams, Realtime Seal, and Maintenance", async () => {
     const pgServer = await startLocalPostgresServer();
-    // PGlite is single-session; max: 1 serializes concurrent pg.Pool transactions cleanly.
-    const pool = new Pool({ connectionString: pgServer.connectionString, max: 1 });
+    // Allow one dedicated advisory-lock client alongside concurrent query connections.
+    const pool = new Pool({ connectionString: pgServer.connectionString, max: 2 });
     const artifactsDir = mkdtempSync(join(tmpdir(), "ml-neon-baas-e2e-"));
 
     const edPair = generateKeyPairSync("ed25519");
@@ -107,7 +107,6 @@ describe("e2e: examples/neon-baas full stack", () => {
       expect(await healthRes.json()).toMatchObject({
         ok: true,
         primitives: {
-          postgres: true,
           durableStreams: { ready: true, mode: "hot-log" },
           objectStorage: "local",
           realtime: true,
@@ -376,6 +375,14 @@ describe("e2e: examples/neon-baas full stack", () => {
       );
 
       expect(jwksFailRes.status).toBe(503);
+
+      const jwksFailStreamRes = await app.fetch(
+        new Request(`http://neon.local/v1/stream/streams/${channelId}?offset=-1`, {
+          headers: { authorization: `Bearer ${unknownKidToken}` },
+        }),
+      );
+
+      expect(jwksFailStreamRes.status).toBe(503);
 
       // Maintenance route rejects unauthorized requests and succeeds with valid secret or Neon Function Trigger delivery.
       expect(

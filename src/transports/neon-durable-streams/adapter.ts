@@ -73,6 +73,9 @@ export type NeonDurableStreamsTransport = {
 const isWriteOperation = (operation: AuthorizationContext["operation"]): boolean =>
   operation === "create" || operation === "append" || operation === "delete";
 
+const isReadOperation = (operation: AuthorizationContext["operation"]): boolean =>
+  operation === "read" || operation === "head";
+
 const normalizeAuthResult = (
   result: AuthenticatePrincipalResult,
 ): AuthenticatedStreamPrincipal | null => {
@@ -153,7 +156,7 @@ const createAuthHooks = (
         );
       }
 
-      if (isWriteOperation(context.operation)) {
+      if (!isReadOperation(context.operation)) {
         return false;
       }
 

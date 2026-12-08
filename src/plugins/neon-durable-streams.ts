@@ -82,17 +82,22 @@ const buildTransportOptions = (
   logger: ctx.logger,
 });
 
+export type NeonDurableStreamsServerPlugin = ServerPlugin & {
+  readonly getTransport: () => NeonDurableStreamsTransport | null;
+};
+
 export const neonDurableStreamsPlugin = (
   options?: NeonDurableStreamsPluginOptions,
-): ServerPlugin => {
+): NeonDurableStreamsServerPlugin => {
   const basePath = normalizeBasePath(options?.basePath);
-  const autoMigrate = options?.autoMigrate ?? true;
+  const autoMigrate = options?.autoMigrate ?? false;
 
   let transport: NeonDurableStreamsTransport | null = null;
   let managedPool: Pool | null = null;
 
   return {
     name: "neon-durable-streams",
+    getTransport: () => transport,
     setup: async (ctx) => {
       const { pool, managedPool: ownedPool } = resolvePluginPool(options, ctx);
 

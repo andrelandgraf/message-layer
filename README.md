@@ -388,11 +388,11 @@ Append-only named streams with optional TTL, consumer checkpoints, and tail-read
 #### `durable-streams-storage`
 
 #### `neon-durable-streams`
-Transport adapter and server plugin backed by [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) (Neon's embeddable Durable Streams protocol server on Lakebase Postgres, Neon Object Storage, and Neon Realtime). Provides a best-effort, post-commit per-process mirror of `message-layer` stream `DomainEvent`s into `/v1/stream/streams/<streamId>` (core SQL event replay remains canonical) and enforces `message-layer` stream privacy (`assertCanReadStream`) on every read.
+Transport adapter and server plugin backed by [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) (Neon's embeddable Durable Streams protocol server on Lakebase Postgres, Neon Object Storage, and Neon Realtime). Provides a best-effort, post-commit per-process mirror of `message-layer` stream `DomainEvent`s into `/v1/stream/streams/<streamId>` (core SQL event replay remains canonical) and enforces `message-layer` stream privacy (`assertCanReadStream`) on reads with bounded live sessions.
 
-- Import transport & Effect client from `message-layer/transports/neon-durable-streams`
-- Import server plugin from `message-layer/plugins/neon-durable-streams` (or register `"neon-durable-streams"` in `plugins`)
-- Mounts `GET /v1/stream/streams/<streamId>?offset=-1[&live=long-poll|sse]` and `GET /v1/stream/_health`
+- Import transport, `migrateNeonDurableStreams`, and Effect read client from `message-layer/transports/neon-durable-streams`
+- Import server plugin from `message-layer/plugins/neon-durable-streams` (or register `"neon-durable-streams"` in `plugins`; `autoMigrate` defaults to `false` so migrations run explicitly at deploy time, and `plugin.getTransport()?.maintain()` exposes scheduled maintenance)
+- Mounts `GET /v1/stream/streams/<streamId>?offset=-1` and `GET /v1/stream/_health`; live reads (`live=long-poll|sse`) require programmatic `neonDurableStreamsPlugin({ live: { notifier } })`
 
 #### `genui` — Generative UI message parts
 

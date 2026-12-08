@@ -173,7 +173,7 @@ class PostgresClient implements SqlDatabase {
 
   private readonly ownsPool: boolean;
 
-  constructor(pool: Pool, ownsPool = true) {
+  constructor(pool: Pool, ownsPool: boolean) {
     this.pool = pool;
     this.ownsPool = ownsPool;
   }

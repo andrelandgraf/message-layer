@@ -90,6 +90,7 @@ const createInProcessNotifier = (): {
         resolveEntered();
 
         return {
+          ready: Promise.resolve(),
           close: () => undefined,
         };
       },
@@ -154,6 +155,20 @@ describe("neon-durable-streams protocol helpers", () => {
       createdAt: "2026-12-07T00:00:00.000Z",
     };
 
+    const orgDeletedEvent: DomainEvent = {
+      type: "audit.logged",
+      payload: {
+        kind: "org.deleted",
+        orgId: "org_1",
+        channelIds: ["ch_1", "../bad"],
+        threadIds: ["th_1"],
+      },
+      orgId: "org_1",
+      streamId: null,
+      streamSeq: null,
+      createdAt: "2026-12-07T00:00:00.000Z",
+    };
+
     const orgEvent: DomainEvent = {
       type: "org.created",
       payload: { name: "Acme" },
@@ -168,6 +183,10 @@ describe("neon-durable-streams protocol helpers", () => {
       { kind: "delete", streamId: "ch_1" },
       { kind: "delete", streamId: "th_1" },
       { kind: "delete", streamId: "th_2" },
+    ]);
+    expect(resolveMirrorActions(orgDeletedEvent)).toEqual([
+      { kind: "delete", streamId: "ch_1" },
+      { kind: "delete", streamId: "th_1" },
     ]);
     expect(resolveMirrorActions(invalidDeleteEvent)).toEqual([]);
     expect(resolveMirrorActions(orgEvent)).toEqual([]);
@@ -426,6 +445,17 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(remainingStreams.rows).toEqual([]);
 
+      // Org deletion also cleans up every remaining mirrored stream in the org.
+      await service.deleteOrg(aliceP, org1);
+      await transport.flush();
+
+      const remainingAfterOrgDelete = await pool.query<{ path: string }>(
+        "SELECT path FROM durable_streams.paths WHERE active_stream_id IS NOT NULL AND tenant_id = $1",
+        [org1],
+      );
+
+      expect(remainingAfterOrgDelete.rows).toEqual([]);
+
       // Unauthenticated requests get 401.
       const unauth = await transport.fetch(
         new Request(`http://localhost/v1/stream/streams/${privCh}?offset=-1`),
@@ -482,17 +512,21 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
     await service.addChannelMember(alice, privCh, bobId);
 
+    const liveLogs: string[] = [];
+
     const transport = createNeonDurableStreamsTransport({
       pool,
       service,
       bus,
       schema: "ds_live",
       environmentId: "env-live",
-      maxLiveSessionMs: 120,
+      maxLiveSessionMs: 400,
       live: {
         notifier,
         longPollTimeoutMs: 5_000,
+        fallbackIntervalMs: 100,
       },
+      logger: (msg) => liveLogs.push(msg),
       authenticatePrincipal: (req) => {
         if (req.headers.get("authorization") === "Bearer bob-token") {
           return { principal: bob, expiresAt: Date.now() + 5_000 };
@@ -525,8 +559,8 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(initial.nextOffset).toBeTruthy();
 
-      // Open a live long-poll as Bob, wait until it enters active live-wait, then revoke Bob's membership.
-      const livePromise = transport.fetch(
+      // Live long-poll delivers a newly appended event while Bob is a member.
+      const deliveryPromise = transport.fetch(
         new Request(
           `http://localhost/v1/stream/streams/${privCh}?offset=${encodeURIComponent(initial.nextOffset!)}&live=long-poll`,
           { headers: { authorization: "Bearer bob-token" } },
@@ -534,17 +568,41 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       );
 
       await enteredLiveWait;
-      await service.removeChannelMember(alice, privCh, bobId);
+      await service.appendMessage(alice, {
+        streamType: "channel",
+        streamId: privCh,
+        idempotencyKey: "live-2",
+        parts: [{ type: "text", payload: { text: "pushed-live" } }],
+      });
+      await transport.flush();
 
-      // The live session terminates at maxLiveSessionMs (~120ms) instead of hanging for 5s.
-      const liveRes = await livePromise;
+      const deliveredRes = await deliveryPromise;
+
+      expect(deliveredRes.status).toBe(200);
+      const deliveredFrames = (await deliveredRes.json()) as DomainEvent[];
+
+      expect(deliveredFrames.some((evt) => evt.type === "message.appended")).toBe(true);
+      const afterLiveOffset = deliveredRes.headers.get("stream-next-offset");
+
+      expect(afterLiveOffset).toBeTruthy();
+
+      // Open a second live long-poll on the quiet stream and verify expiresAt terminates it at maxLiveSessionMs (~400ms) instead of hanging for 5s.
+      const expiryPromise = transport.fetch(
+        new Request(
+          `http://localhost/v1/stream/streams/${privCh}?offset=${encodeURIComponent(afterLiveOffset!)}&live=long-poll`,
+          { headers: { authorization: "Bearer bob-token" } },
+        ),
+      );
+
+      const liveRes = await expiryPromise;
 
       expect(liveRes.status).toBe(401);
 
-      // Bob's reconnect is immediately rejected with 403 because he is no longer a member.
+      // Once Bob is removed from the private channel, his reconnect is immediately rejected with 403.
+      await service.removeChannelMember(alice, privCh, bobId);
       expectTransportFailure(
         await Effect.runPromiseExit(
-          bobClient.readEvents(privCh, { offset: initial.nextOffset ?? undefined }),
+          bobClient.readEvents(privCh, { offset: afterLiveOffset ?? undefined }),
         ),
         403,
       );
@@ -563,6 +621,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       });
 
       expect((await Effect.runPromise(aliceClient.head(privCh))).exists).toBe(true);
+      expect(liveLogs).toEqual([]);
     } finally {
       notifier.close();
       await transport.close();
@@ -751,6 +810,16 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     const app = createApp(service);
     const secret = "plugin-order-secret";
 
+    const dsPlugin = neonDurableStreamsPlugin({
+      pool,
+      schema: "ds_plugin",
+      environmentId: "env-plugin",
+      basePath: "/v1/stream",
+      autoMigrate: true,
+    });
+
+    expect(dsPlugin.getTransport()).toBeNull();
+
     const cleanup = await applyPluginsToApp(
       {
         app,
@@ -773,12 +842,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
             options: { envKey: "TEST_STREAM_API_KEY", strict: true },
           },
         ]),
-        neonDurableStreamsPlugin({
-          pool,
-          schema: "ds_plugin",
-          environmentId: "env-plugin",
-          basePath: "/v1/stream",
-        }),
+        dsPlugin,
       ],
     );
 
@@ -788,6 +852,11 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       idempotencyKey: "plugin-msg-1",
       parts: [{ type: "text", payload: { text: "behind api key" } }],
     });
+
+    await dsPlugin.getTransport()?.flush();
+    const pluginMaint = await dsPlugin.getTransport()?.maintain({ maxChunks: 4, timeBudgetMs: 1000 });
+
+    expect(pluginMaint?.sealed).toBeGreaterThanOrEqual(0);
 
     // Without API key, both /v1/channels and /v1/stream/* return 401 even with a valid x-principal.
     expect(
@@ -810,7 +879,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     expect(healthRes.status).toBe(200);
     expect(await healthRes.json()).toMatchObject({ ready: true, mode: "hot-log" });
 
-    // Root /v1/stream mount returns 401 without principal (and 404/403 with principal, exercising basePath route).
+    // Root /v1/stream mount exercises the basePath route behind api-key auth.
     expect(
       (
         await app.fetch(
@@ -820,9 +889,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         )
       ).status,
     ).toBe(404);
-
-    // Wait briefly for in-process event bus mirror then verify authenticated stream read succeeds.
-    await new Promise((resolve) => setTimeout(resolve, 100));
 
     const authedRead = await app.fetch(
       new Request(`http://localhost/v1/stream/streams/${channelId}?offset=-1`, {
@@ -918,7 +984,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           logger: () => undefined,
           env: {},
         },
-        [neonDurableStreamsPlugin({ schema: "invalid schema!" })],
+        [neonDurableStreamsPlugin({ schema: "invalid schema!", autoMigrate: true })],
       ),
     ).rejects.toThrow();
 
@@ -939,7 +1005,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           logger: () => undefined,
           env: {},
         },
-        [neonDurableStreamsPlugin({ pool, schema: "invalid schema!" })],
+        [neonDurableStreamsPlugin({ pool, schema: "invalid schema!", autoMigrate: true })],
       ),
     ).rejects.toThrow();
 

@@ -139,6 +139,8 @@ const deleteOrgRowsInTx = (tx: SqlTransaction, orgId: string) =>
     return {
       channelCount: channelRows.length,
       threadCount: threadRows.length,
+      channelIds: channelRows.map((row) => row.id),
+      threadIds: threadRows.map((row) => row.id),
       storageKeys: artifactRows.map((row) => row.storage_key),
     };
   });
@@ -189,6 +191,8 @@ const deleteOrgOp = (deps: OrgDeps) =>
         deletedAt,
         channelCount: deletedCounts.channelCount,
         threadCount: deletedCounts.threadCount,
+        channelIds: deletedCounts.channelIds,
+        threadIds: deletedCounts.threadIds,
         artifactCount: deletedCounts.storageKeys.length,
       },
       orgId,

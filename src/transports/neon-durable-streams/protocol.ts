@@ -1,5 +1,6 @@
 import { Predicate, Result, Schema } from "effect";
 import { EventTypeSchema, JsonRecordSchema, formatSchemaError } from "../../core/schemas.js";
+import type { JsonValue } from "../../core/schemas.js";
 import type { DomainEvent } from "../../core/types.js";
 
 export const DEFAULT_NEON_DURABLE_STREAMS_BASE_PATH = "/v1/stream";
@@ -74,6 +75,15 @@ export type MirrorAction =
   | { readonly kind: "append"; readonly streamId: string }
   | { readonly kind: "delete"; readonly streamId: string };
 
+const toDeleteActions = (ids: JsonValue | undefined): readonly MirrorAction[] =>
+  Array.isArray(ids)
+    ? ids
+        .filter(
+          (id): id is string => Predicate.isString(id) && isValidStreamId(id),
+        )
+        .map((streamId): MirrorAction => ({ kind: "delete", streamId }))
+    : [];
+
 export const resolveMirrorActions = (event: DomainEvent): readonly MirrorAction[] => {
   if (event.type === "audit.logged" && event.payload.kind === "channel.deleted") {
     const { channelId, threadIds } = event.payload;
@@ -83,16 +93,14 @@ export const resolveMirrorActions = (event: DomainEvent): readonly MirrorAction[
         ? [{ kind: "delete", streamId: channelId }]
         : [];
 
-    const threadActions: readonly MirrorAction[] = Array.isArray(threadIds)
-      ? threadIds
-          .filter(
-            (threadId): threadId is string =>
-              Predicate.isString(threadId) && isValidStreamId(threadId),
-          )
-          .map((streamId): MirrorAction => ({ kind: "delete", streamId }))
-      : [];
+    return [...channelActions, ...toDeleteActions(threadIds)];
+  }
 
-    return [...channelActions, ...threadActions];
+  if (event.type === "audit.logged" && event.payload.kind === "org.deleted") {
+    return [
+      ...toDeleteActions(event.payload.channelIds),
+      ...toDeleteActions(event.payload.threadIds),
+    ];
   }
 
   if (event.streamId !== null && isValidStreamId(event.streamId)) {

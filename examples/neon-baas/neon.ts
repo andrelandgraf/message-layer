@@ -12,14 +12,6 @@ export default defineConfig({
       source: "src/index.ts",
     },
   },
-  triggers: {
-    "maintain-streams": {
-      type: "schedule",
-      function: "messagelayer",
-      cron: "* * * * *",
-      functionPath: "/internal/maintain",
-    },
-  },
   preview: {
     realtime: true,
   },

@@ -1,7 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { createNeonRealtimeNotifier } from "@neon/durable-streams/neon";
 import { createS3ChunkStorage } from "@neon/durable-streams/s3";
-import { parseTriggerDelivery } from "@neon/functions/triggers";
 import { createRealtime, rawSql } from "@neon/realtime/server";
 import { Effect, Result, Schema } from "effect";
 import {
@@ -100,15 +99,6 @@ type LiveMessageRow = {
 const formatErrorMessage = (error: unknown): string =>
   error instanceof Error ? error.message : String(error);
 
-const normalizeStreamBasePath = (raw?: string): string => {
-  const trimmed = (raw ?? "/v1/stream").trim();
-  const withLeading = trimmed.startsWith("/") ? trimmed : `/${trimmed}`;
-
-  return withLeading.length > 1 && withLeading.endsWith("/")
-    ? withLeading.slice(0, -1)
-    : withLeading;
-};
-
 const matchesPrefix = (pathname: string, basePath: string): boolean =>
   pathname === basePath || pathname.startsWith(`${basePath}/`);
 
@@ -184,7 +174,7 @@ const createAppStorage = (options: NeonBaasAppOptions): StorageAdapter => {
   );
 };
 
-const createIdentityResolver = (db: SqlDatabase, service: MessageLayer) => {
+const createIdentityResolver = (pool: Pool, db: SqlDatabase, service: MessageLayer) => {
   const inflight = new Map<string, Promise<string>>();
 
   const provision = async (
@@ -203,34 +193,38 @@ const createIdentityResolver = (db: SqlDatabase, service: MessageLayer) => {
       return mapped;
     }
 
-    const newActorId = await service.createActor(orgId, "human", displayName);
+    const lockKey = `${orgId}:${subject}`;
+    const lockClient = await pool.connect();
 
-    const inserted = await db.query(
-      `INSERT INTO neon_auth_identities (org_id, subject, actor_id, created_at)
-       VALUES (?, ?, ?, ?)
-       ON CONFLICT (org_id, subject) DO NOTHING
-       RETURNING actor_id`,
-      [orgId, subject, newActorId, new Date().toISOString()],
-    );
+    try {
+      await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
 
-    if (inserted.rows.length > 0) {
+      const locked = await db.query(
+        "SELECT actor_id FROM neon_auth_identities WHERE org_id = ? AND subject = ?",
+        [orgId, subject],
+      );
+
+      const lockedMapped = locked.rows[0]?.actor_id;
+
+      if (typeof lockedMapped === "string" && lockedMapped.length > 0) {
+        return lockedMapped;
+      }
+
+      const newActorId = await service.createActor(orgId, "human", displayName);
+
+      await db.query(
+        `INSERT INTO neon_auth_identities (org_id, subject, actor_id, created_at)
+         VALUES (?, ?, ?, ?)`,
+        [orgId, subject, newActorId, new Date().toISOString()],
+      );
+
       return newActorId;
+    } finally {
+      await lockClient
+        .query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey])
+        .catch(() => undefined);
+      lockClient.release();
     }
-
-    await db.query("DELETE FROM actors WHERE org_id = ? AND id = ?", [orgId, newActorId]);
-
-    const resolved = await db.query(
-      "SELECT actor_id FROM neon_auth_identities WHERE org_id = ? AND subject = ?",
-      [orgId, subject],
-    );
-
-    const finalId = resolved.rows[0]?.actor_id;
-
-    if (typeof finalId !== "string" || finalId.length === 0) {
-      throw new Error(`Failed to persist identity mapping for subject ${subject} in org ${orgId}`);
-    }
-
-    return finalId;
   };
 
   return (orgId: string, subject: string, displayName: string): Promise<string> => {
@@ -254,7 +248,6 @@ const createIdentityResolver = (db: SqlDatabase, service: MessageLayer) => {
 export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<NeonBaasApp> => {
   const logger = options.logger ?? (() => undefined);
   const databaseName = options.databaseName ?? "neondb";
-  const basePath = normalizeStreamBasePath(options.durableStreamsBasePath);
 
   const db = await createPostgresDatabaseFromPool(options.pool, {
     closePool: false,
@@ -320,7 +313,8 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
 
   const authVerifier =
     options.auth !== undefined ? createNeonAuthVerifier(options.auth) : null;
-  const resolveOrProvisionActorId = createIdentityResolver(db, service);
+  const resolveOrProvisionActorId = createIdentityResolver(options.pool, db, service);
+  const verifiedStreamSessions = new WeakMap<Request, AuthenticatedStreamPrincipal>();
 
   const authenticateSession = async (
     request: Request,
@@ -362,11 +356,12 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
     bus,
     schema: options.durableStreamsSchema,
     environmentId: options.environmentId,
-    basePath,
+    basePath: options.durableStreamsBasePath,
     allowedOrigins: options.allowedOrigins,
     storage: chunkObjects === undefined ? undefined : { objects: chunkObjects },
     live: notifier === undefined ? undefined : { notifier },
-    authenticatePrincipal: authenticateSession,
+    authenticatePrincipal: (request) =>
+      verifiedStreamSessions.get(request) ?? authenticateSession(request),
     logger,
     onError: (error) => {
       logger(`[neon-durable-streams] ${formatErrorMessage(error)}`);
@@ -431,19 +426,17 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
   };
 
   const handleMaintenance = async (request: Request): Promise<Response> => {
-    const authorizedBySecret =
+    const authorized =
       options.cronSecret !== undefined &&
       options.cronSecret.length > 0 &&
       constantTimeBearerEquals(options.cronSecret, request.headers.get("authorization"));
 
-    const authorizedByTrigger = (await parseTriggerDelivery(request.clone())).ok;
-
-    if (!authorizedBySecret && !authorizedByTrigger) {
+    if (!authorized) {
       return Response.json(
         {
           error: {
             code: "unauthorized",
-            message: "invalid trigger delivery or maintenance secret",
+            message: "missing or invalid maintenance bearer secret",
           },
         },
         { status: 401 },
@@ -452,7 +445,6 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
 
     const result = await transport.maintain({
       maxChunks: 64,
-      maxSubscriptionWork: 64,
       timeBudgetMs: 40_000,
     });
 
@@ -469,7 +461,9 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
     return httpApp.fetch(forwarded);
   };
 
-  const authenticateOrRespond = async (request: Request): Promise<Principal | Response> => {
+  const authenticateSessionOrRespond = async (
+    request: Request,
+  ): Promise<AuthenticatedStreamPrincipal | Response> => {
     try {
       const session = await authenticateSession(request);
 
@@ -480,7 +474,7 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
         );
       }
 
-      return session.principal;
+      return session;
     } catch (error) {
       if (error instanceof AuthBackendUnavailableError) {
         logger(`[neon-auth] JWKS lookup failed: ${formatErrorMessage(error)}`);
@@ -511,7 +505,6 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
           {
             ok: streamsHealth.ready,
             primitives: {
-              postgres: true,
               durableStreams: streamsHealth,
               objectStorage: options.objectStorage !== undefined ? "neon-s3" : "local",
               realtime: realtimeSealer !== null,
@@ -531,28 +524,36 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
       return handleMaintenance(request);
     }
 
-    if (matchesPrefix(pathname, basePath)) {
+    if (matchesPrefix(pathname, transport.basePath)) {
+      const sessionOrResponse = await authenticateSessionOrRespond(request);
+
+      if (sessionOrResponse instanceof Response) {
+        return sessionOrResponse;
+      }
+
+      verifiedStreamSessions.set(request, sessionOrResponse);
+
       return transport.fetch(request);
     }
 
     if (pathname === "/v1/realtime/seal" && request.method === "POST") {
-      const principalOrResponse = await authenticateOrRespond(request);
+      const sessionOrResponse = await authenticateSessionOrRespond(request);
 
-      if (principalOrResponse instanceof Response) {
-        return principalOrResponse;
+      if (sessionOrResponse instanceof Response) {
+        return sessionOrResponse;
       }
 
-      return handleRealtimeSeal(request, principalOrResponse);
+      return handleRealtimeSeal(request, sessionOrResponse.principal);
     }
 
     if (pathname.startsWith("/v1/")) {
-      const principalOrResponse = await authenticateOrRespond(request);
+      const sessionOrResponse = await authenticateSessionOrRespond(request);
 
-      if (principalOrResponse instanceof Response) {
-        return principalOrResponse;
+      if (sessionOrResponse instanceof Response) {
+        return sessionOrResponse;
       }
 
-      return forwardWithPrincipal(request, principalOrResponse);
+      return forwardWithPrincipal(request, sessionOrResponse.principal);
     }
 
     return httpApp.fetch(request);
