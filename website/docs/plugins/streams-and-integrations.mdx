@@ -1,0 +1,130 @@
+---
+title: Streams, webhooks, bridges and Generative UI
+description: Durable token streams, S3-backed chunks, @neon/durable-streams, outbound webhooks, the Telegram bridge and ui message parts.
+---
+
+## `durable-streams`
+
+Import: `import { durableStreamsPlugin } from "message-layer/plugins/durable-streams"`
+Name: `"durable-streams"`
+
+Provides append-only, resumable chunk streams in SQL for progressive agent output (such as streaming LLM tokens) before committing a final message into a channel or thread.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/v1/durable-streams` | Create a stream (`{ targetStreamId?, targetStreamType?, contentType?, metadata? }`) |
+| `POST` | `/v1/durable-streams/:streamId/chunks` | Append ordered text chunks (`{ chunks: [{ text }] }`) |
+| `GET` | `/v1/durable-streams/:streamId/read` | Read chunks (`?offset=0&limit=200&live=false&timeoutMs=...`) |
+| `GET` | `/v1/durable-streams/:streamId/tail` | Server-Sent Events (`text/event-stream`) emitting `ready`, `chunks`, `eof` and `error` |
+| `POST` | `/v1/durable-streams/:streamId/close` | Close stream and write backup to artifact storage |
+| `POST` | `/v1/durable-streams/:streamId/commit` | Concatenate all chunks and append as a single message on `targetStreamId` |
+
+## `durable-streams-storage`
+
+Import: `import { durableStreamsStoragePlugin } from "message-layer/plugins/durable-streams-storage"`
+Name: `"durable-streams-storage"`
+
+Storage-backed variant of `durable-streams` that writes chunk payloads to the configured blob `StorageAdapter` (`memory`, `local-fs` or `s3`) instead of SQL rows.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `mountPath` | `"/v1/durable-streams-storage"` | Base route path |
+| `longPollTimeoutMs` | `30000` | Long-poll wait timeout in milliseconds |
+
+Routes mounted under `mountPath`:
+
+- `POST /v1/durable-streams-storage`
+- `GET /v1/durable-streams-storage/:id/head`
+- `POST /v1/durable-streams-storage/:id/chunks`
+- `GET /v1/durable-streams-storage/:id/read`
+- `GET /v1/durable-streams-storage/:id/tail`
+- `POST /v1/durable-streams-storage/:id/close`
+- `POST /v1/durable-streams-storage/:id/commit`
+
+## `neon-durable-streams`
+
+Plugin import: `import { neonDurableStreamsPlugin } from "message-layer/plugins/neon-durable-streams"`
+Transport import: `import { createNeonDurableStreamsTransport, migrateNeonDurableStreams, createNeonDurableStreamsClient } from "message-layer/transports/neon-durable-streams"`
+Name: `"neon-durable-streams"`
+
+Embeds [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) on Lakebase Postgres, Neon Object Storage and Neon Realtime. It mirrors `message-layer` stream `DomainEvent`s post-commit into `/v1/stream/streams/<streamId>` (core SQL replay remains canonical) and enforces `message-layer` stream privacy (`assertCanReadStream`) on reads with bounded live sessions (`maxLiveSessionMs`).
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `connectionString` | `config.storage.path` | Postgres connection string |
+| `schema` | `"durable_streams"` | Postgres schema for Durable Streams tables |
+| `basePath` | `"/v1/stream"` | HTTP mount prefix (`GET /v1/stream/streams/<streamId>`, `GET /v1/stream/_health`) |
+| `publicBaseUrl` | none | Public origin for absolute stream URLs |
+| `allowedOrigins` | none | CORS origins allowed on stream routes |
+| `maxLiveSessionMs` | server default | Upper bound on `live=long-poll` and `live=sse` connections |
+| `autoMigrate` | `false` | Run DDL at startup (keep `false` in production and call `migrateNeonDurableStreams` at deploy time) |
+
+Live reads (`live=long-poll` and `live=sse`) require passing a `live: { notifier }` option programmatically (for example `createNeonRealtimeNotifier` in `examples/neon-baas`). Call `plugin.getTransport()?.maintain()` on a schedule to seal hot chunks and reclaim expired state.
+
+## `webhooks`
+
+Import: `import { webhookPlugin } from "message-layer/plugins/webhooks"`
+Name: `"webhooks"`
+
+Delivers matching `DomainEvent`s via outbound HTTP `POST` requests with SSRF host validation and optional HMAC-SHA256 signing (`x-message-layer-signature`). Built-in delivery is best-effort and fire-and-forget.
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/v1/webhooks/subscriptions` | Register a subscription (`{ endpoint, eventTypes, streamId?, secret? }`, requires `webhook:subscribe`) |
+| `GET` | `/v1/webhooks/subscriptions` | List subscriptions (`?includeDisabled=true`, requires `webhook:read`) |
+| `PATCH` | `/v1/webhooks/subscriptions/:subscriptionId` | Enable or disable (`{ enabled: boolean }`) |
+
+Verify incoming signatures on the receiver with `verifyWebhookSignature` and `parseWebhookDeliveryEnvelope` from `message-layer/sdk`.
+
+## `telegram-bridge`
+
+Name: `"telegram-bridge"` (enable via `PLUGINS=telegram-bridge` or `{ name: "telegram-bridge", options: { ... } }` in `config.plugins`)
+
+Projects a single Telegram private chat to one human actor and one `message-layer` channel. Inbound Telegram text appends as the bound `human` actor (`provider: "bridge:telegram"`, with `payload.transport = "telegram"` and `payload.telegram` metadata) using `autoRequestOnDeny: true`. Outbound non-human channel replies relay back to Telegram. Bot tokens are encrypted at rest and webhook secret tokens are verified in constant time.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `mountPath` | `"/v1/bridges/telegram"` | Base path for setup and webhook routes |
+| `publicBaseUrl` | `process.env.PUBLIC_BASE_URL` | Public HTTPS origin for derived webhook URLs |
+| `webhookSecretSigningKey` | `process.env.TELEGRAM_WEBHOOK_SECRET_KEY` | Secret used to encrypt bot tokens and derive webhook tokens |
+| `telegramApiBaseUrl` | `"https://api.telegram.org"` | Telegram Bot API base URL |
+| `requestTimeoutMs` | `5000` | Timeout for Telegram API calls |
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `POST` | `/v1/bridges/telegram/setups` | Validate bot token (`getMe`), store setup and call `setWebhook` |
+| `GET` | `/v1/bridges/telegram/setups` | List visible setups (`bridge:telegram:manage` sees all org setups) |
+| `GET` | `/v1/bridges/telegram/setups/:setupId` | Read one setup |
+| `POST` | `/v1/bridges/telegram/setups/:setupId/disable` | Disable setup and call `deleteWebhook` |
+| `POST` | `/v1/bridges/telegram/setups/:setupId/rotate-webhook-secret` | Rotate secret salt and re-register webhook |
+| `POST` | `/v1/bridges/telegram/webhook/:setupId` | Telegram webhook ingress (verified via `X-Telegram-Bot-Api-Secret-Token`) |
+
+## Generative UI (`ui` message parts)
+
+Agents can post structured UI trees without installing a server plugin because `ui` is a core `MessagePart` type:
+
+```json
+{
+  "type": "ui",
+  "payload": {
+    "catalog": "shadcn",
+    "spec": {
+      "root": "card-1",
+      "elements": {
+        "card-1": {
+          "type": "Card",
+          "props": { "title": "Release status" },
+          "children": ["m1"]
+        },
+        "m1": {
+          "type": "Metric",
+          "props": { "label": "Coverage", "value": "100%", "trend": "up" },
+          "children": []
+        }
+      }
+    }
+  }
+}
+```
+
+The Next.js reference client (`clients/nextjs/components/genui/`) renders `json-render` specs across 16 shadcn-inspired components (`Stack`, `Card`, `Separator`, `Heading`, `Text`, `Badge`, `Alert`, `Metric`, `Progress`, `Table`, `TableRow`, `TableCell`, `Button`, `Input`, `Checkbox`, `List`, `ListItem` and `Code`) and includes a live catalog page at `/genui-demo`.

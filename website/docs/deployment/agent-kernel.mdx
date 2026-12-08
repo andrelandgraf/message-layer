@@ -1,0 +1,63 @@
+---
+title: Agent kernel
+description: Embed the Pi coding agent in-process with message-layer/agent-kernel and gate every tool call through permission requests.
+---
+
+The `message-layer/agent-kernel` subpath embeds the optional `@mariozechner/pi-coding-agent` peer dependency inside your process and turns every tool invocation into a `message-layer` permission check.
+
+## How the permission gate works
+
+When the agent tries to call a tool (such as `bash`, `read` or `write`):
+
+1. `AgentKernel` checks whether `agentPrincipal` holds an active `tool:execute:<toolName>` grant on the target stream.
+2. If the grant exists, the tool executes and `AgentKernel` appends structured `tool_call` and `tool_result` parts to the stream.
+3. If the grant is missing, `AgentKernel` opens a permission request with `action: "tool:execute:<toolName>"` and the tool arguments in `context`, pauses the turn (`status: "waiting_approval"`), and waits for a human or admin actor to resolve it over HTTP.
+4. On approval, the newly issued grant unblocks execution and the agent resumes. On denial, the tool call returns a blocked result to the model with the denial reason.
+
+## Configuration
+
+```typescript
+import { AgentKernel } from "message-layer/agent-kernel";
+
+const kernel = new AgentKernel({
+  baseUrl: "http://localhost:3000",
+  agentPrincipal: {
+    actorId: agentActorId,
+    orgId,
+    scopes: ["message:append"],
+    provider: "agent-kernel",
+  },
+  adminPrincipal: {
+    actorId: humanActorId,
+    orgId,
+    scopes: ["grant:create"],
+    provider: "agent-kernel",
+  },
+  streamId: channelId,
+  streamType: "channel",
+  cwd: process.cwd(),
+});
+```
+
+### `KernelConfig` fields
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `baseUrl` | `string` | yes | Base URL of the running `message-layer` server |
+| `agentPrincipal` | `KernelPrincipal` | yes | Principal the agent acts as when appending messages and opening requests |
+| `adminPrincipal` | `KernelPrincipal` | yes | Privileged principal (with `grant:create`) used to resolve approvals when handled locally |
+| `streamId` | `string` | yes | Channel or thread ID where turns and tool calls are recorded |
+| `streamType` | `"channel" \| "thread"` | yes | Stream kind |
+| `model` | `KernelModelInfo` | no | Optional `{ provider, id, name? }` model selection |
+| `cwd` | `string` | no | Working directory passed to the Pi session driver |
+| `sessionDriver` | `AgentSessionDriver` | no | Custom session driver (used for headless testing or alternative agent runtimes) |
+
+## Exports
+
+`message-layer/agent-kernel` exports:
+
+- `AgentKernel`
+- `MessageLayerApiClient`
+- Types: `KernelConfig`, `KernelPrincipal`, `KernelState`, `KernelStatus`, `PendingApproval`
+
+The repository includes an interactive terminal REPL built on `AgentKernel` under `clients/terminal/` (`pnpm run client:terminal:demo` runs an offline smoke flow with no model API key required).

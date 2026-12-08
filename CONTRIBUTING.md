@@ -29,6 +29,10 @@ pnpm run client:terminal        # interactive terminal REPL
 pnpm run client:terminal:demo   # agent-kernel smoke run (no API keys required)
 pnpm run client:nextjs          # Next.js web client on http://localhost:3001
 
+# Docs site (Blume)
+pnpm run docs:dev               # live docs preview
+pnpm run docs:check             # doctor, strict link validation, build and audit
+
 # Agents (require .env in agents/<name>/)
 pnpm run agent:poet             # Pi poet agent daemon
 pnpm run agent:assistant        # Pi assistant agent daemon
@@ -98,6 +102,8 @@ agents/
 
 docs/
   spec/                 HTTP API spec, authentication, hero-flow narrative
+
+website/                Blume documentation site (guides, SDK, API reference and plugins)
 ```
 
 ## Conventions
@@ -122,7 +128,7 @@ docs/
 1. Add the service method to the appropriate Effect service under `src/core/` and expose it on `MessageLayer` in `src/core/facade.ts` with privacy and permission checks.
 2. Emit a `DomainEvent` for every state change (inside the same DB transaction as the write).
 3. Wire up an Effect HTTP route in `src/http/` with an `effect/Schema` schema for the request body.
-4. Add the endpoint to the HTTP API table in `README.md` and `docs/spec/http-api.md`.
+4. Add the endpoint to the HTTP API table in `README.md`, `docs/spec/http-api.md` and `website/docs/reference/`.
 5. Add a unit test (service-level against PGlite) and an e2e test (HTTP-level).
 
 ## Adding a public SDK method
@@ -131,4 +137,4 @@ If you add a new HTTP endpoint that should be accessible from the SDK:
 
 1. Add the method to `MessageLayerClient` in `src/sdk/index.ts`.
 2. Export any new public types from the same file.
-3. Rebuild: `pnpm run build`.
+3. Document the method in `website/docs/sdk/` and rebuild: `pnpm run build`.

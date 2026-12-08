@@ -1,0 +1,67 @@
+---
+title: HTTP API overview
+description: Authentication with x-principal headers, host scopes, JSON error codes, HTTP status codes, idempotency and the full endpoint index.
+sidebar:
+  label: Overview
+---
+
+All core endpoints speak JSON (`application/json`) over HTTP, with binary downloads on `GET /v1/artifacts/:artifactId/content` and realtime subscriptions on `GET /v1/ws`.
+
+## Authentication
+
+Every endpoint except `GET /health`, `POST /v1/orgs` and `POST /v1/actors` requires an `x-principal` JSON header resolved by your embedding host:
+
+```http
+x-principal: {"actorId":"act_01","orgId":"org_01","scopes":["channel:create"],"provider":"better-auth"}
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `actorId` | yes | Acting identity (must belong to `orgId`) |
+| `orgId` | yes | Tenant boundary |
+| `scopes` | yes | Host-granted capability strings that bypass per-resource grant lookups |
+| `provider` | yes | Identifier for the upstream auth layer or bridge (for example `better-auth`, `neon-auth`, `bridge:telegram`) |
+
+### Securing public servers
+
+When exposing the server directly on the public internet, add `api-key-header-auth` (shared secret in `x-api-key` covering every `/v1/*` route, including `POST /v1/orgs` and `POST /v1/actors`) and optionally `principal-token-auth` (HS256 JWTs in `Authorization: Bearer <jwt>` or `?token=<jwt>` for browsers). See [Auth and ops plugins](/plugins/auth-and-ops).
+
+## Error format and status codes
+
+Every error response is JSON with a human-readable `error` string and a machine-readable `code`:
+
+```json
+{
+  "error": "missing message:append",
+  "code": "PERMISSION_DENIED",
+  "capability": "message:append",
+  "resourceType": "channel",
+  "resourceId": "chn_01"
+}
+```
+
+Permission errors include `capability`, `resourceType` and `resourceId` when available so callers can build a matching permission request without parsing `error`.
+
+| HTTP status | `code` | Meaning |
+| --- | --- | --- |
+| `200` | - | Request succeeded (including replayed idempotent appends and `autoRequestOnDeny` responses) |
+| `201` | - | Created (`POST /v1/commands`) |
+| `400` | `VALIDATION` | Malformed body, missing field, invalid enum or invalid lifecycle transition |
+| `401` | `PERMISSION_DENIED` / `ERROR` | Missing or invalid `x-principal`, missing/wrong `x-api-key` or invalid bearer token |
+| `403` | `PERMISSION_DENIED` | Actor lacks required scope/grant, belongs to another org or is not a member of a private stream |
+| `404` | `NOT_FOUND` | Referenced channel, thread, message, grant, artifact or permission request does not exist in the org |
+| `500` | `ERROR` | Unexpected server error |
+| `503` | `ERROR` | Misconfigured `api-key-header-auth` (`strict: true` with `MESSAGE_LAYER_API_KEY` unset) |
+
+## Core endpoint index
+
+| Area | Page | Routes |
+| --- | --- | --- |
+| Orgs, actors and clients | [Orgs and actors](/reference/orgs-and-actors) | `/health`, `/v1/orgs*`, `/v1/actors*`, `/v1/members`, `/v1/clients` |
+| Channels and threads | [Channels and threads](/reference/channels-and-threads) | `/v1/channels*`, `/v1/threads` |
+| Messages and cursors | [Messages and streams](/reference/messages-and-streams) | `/v1/messages*`, `/v1/streams/:id/messages`, `/v1/streams/:id/subscribe`, `/v1/cursors`, `/v1/streams/:id/cursor` |
+| Governance | [Permissions and commands](/reference/permissions-and-commands) | `/v1/grants*`, `/v1/permission-requests*`, `/v1/commands*` |
+| Files and audit | [Artifacts and audit](/reference/artifacts-and-audit) | `/v1/artifacts*`, `/v1/streams/:id/artifacts`, `/v1/audit/rows`, `/v1/audit/verify` |
+| Realtime | [WebSocket protocol](/reference/websocket) | `GET /v1/ws` |
+
+Plugin routes (`health-meta`, `memory`, `search`, `webhooks`, `durable-streams`, `durable-streams-storage`, `neon-durable-streams` and `telegram-bridge`) are documented under [Plugins](/plugins).

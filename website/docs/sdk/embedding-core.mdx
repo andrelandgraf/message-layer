@@ -1,0 +1,75 @@
+---
+title: Embedding core in-process
+description: Run MessageLayer without HTTP using PGlite or Postgres, or compose Effect v4 services directly with buildMessageLayerLive.
+---
+
+For server-side integrations, CLI tools or zero-mock test suites, you can embed `MessageLayer` directly in your Node.js process with no HTTP server.
+
+## Promise API (`MessageLayer`)
+
+```typescript
+import { MessageLayer } from "message-layer";
+import { createPgliteDatabase } from "message-layer/storage/pglite";
+
+const db = await createPgliteDatabase("memory://embedded");
+const service = new MessageLayer(db);
+
+const orgId = await service.createOrg("Embedded Workspace");
+const aliceId = await service.createActor(orgId, "human", "Alice");
+
+const principal = {
+  actorId: aliceId,
+  orgId,
+  scopes: ["channel:create", "message:append", "audit:read"],
+  provider: "in-process",
+};
+
+const channelId = await service.createChannel(principal, "general", "public");
+await service.appendMessage(principal, {
+  streamId: channelId,
+  streamType: "channel",
+  parts: [{ type: "text", payload: { text: "Hello from in-process core." } }],
+  idempotencyKey: "msg-1",
+});
+
+const verification = await service.verifyAuditChain(orgId);
+console.log(verification); // { valid: true, firstBadIndex: null, total: ... }
+
+await service.dispose();
+await db.close();
+```
+
+To embed against Postgres instead of PGlite, swap the database factory:
+
+```typescript
+import { createPostgresDatabase } from "message-layer/storage/postgres";
+
+const db = await createPostgresDatabase(process.env.DATABASE_URL!);
+const service = new MessageLayer(db);
+```
+
+### Passing custom artifact storage or an event bus
+
+`new MessageLayer(db, options)` accepts an optional `MessageLayerOptions` object:
+
+- `storage`: a `StorageAdapter` instance (`S3StorageAdapter`, `LocalFileSystemStorageAdapter` or `InMemoryStorageAdapter`)
+- `maxArtifactBytes`: override the 10 MB default artifact size cap
+- `bus`: a shared `EventBus` instance so in-process listeners receive domain events immediately after commit
+
+## Effect v4 services (`buildMessageLayerLive`)
+
+If your application already runs on Effect v4, import `buildMessageLayerLive` and the granular `Context.Service` tags directly from `message-layer`:
+
+- `OrgService`
+- `ChannelService`
+- `MessageService`
+- `GrantService`
+- `PermissionRequestService`
+- `CommandService`
+- `ArtifactService`
+- `AuditService`
+- `ClientService`
+- `PrivacyService`
+- `DatabaseService`, `EventBusService`, `EventEmitterService`, `BlobStorageService`, `RuntimeClockId`
+
+You can also create the web-standard HTTP app without binding a TCP port via `createApp(service)` and `toEffectWebHandler` (this is how `examples/neon-baas` serves `message-layer` inside a Neon Function `fetch(request)` handler).

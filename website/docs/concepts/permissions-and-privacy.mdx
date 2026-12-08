@@ -1,0 +1,96 @@
+---
+title: Permissions and privacy
+description: How hard privacy boundaries, host scopes, time-bounded and usage-capped grants and purpose-aware permission requests work.
+---
+
+Authorization in `message-layer` combines two layers: **privacy boundaries** decide who can see a stream and its derived data, while **capabilities** decide who can mutate state or invoke commands.
+
+## Privacy as a hard boundary
+
+Private channels and private threads are restricted to explicit channel members. Privacy is enforced in the core service layer (`PrivacyService` / `assertStreamReadable`), so every transport and plugin inherits the exact same check:
+
+- `GET /v1/channels` only lists public channels and private channels the principal belongs to.
+- Reading messages, listing threads, reading or updating cursors, subscribing over HTTP or WebSocket and downloading artifacts on a private stream all return `403 PERMISSION_DENIED` to non-members.
+- Derived data follows the source rule: **derived data cannot become more visible than its source unless explicitly promoted**. Both the `memory` plugin and the `search` plugin snapshot source visibility and delegate read filtering to core's stream privacy check.
+- Creating a `public` thread inside a `private` channel is rejected with `400 VALIDATION`.
+
+Channel membership is managed through `POST /v1/channels/:channelId/members` and `DELETE /v1/channels/:channelId/members/:actorId`. Adding or removing another actor requires being the channel creator or holding `channel:admin` (via scope or channel grant). Any actor can remove itself from a channel.
+
+## Scopes and grants
+
+A principal is authorized for a capability if either of two conditions holds:
+
+1. **Host scopes**: the `scopes` array on `x-principal` includes the capability string. Scopes bypass grant lookups and consumption counters, which makes them suitable for admin sessions, onboarding workers and backend controllers.
+2. **Grants**: the actor holds an active grant in SQL matching the capability and target resource (`resourceType` and `resourceId`, where `resourceId: null` matches any resource of that type).
+
+### Built-in capabilities
+
+| Capability | Resource type | Effect |
+| --- | --- | --- |
+| `org:admin` | `org` | Delete an organization |
+| `channel:create` | `org` | Create a channel |
+| `channel:admin` | `channel` | Manage channel members or delete a channel |
+| `thread:create` | `channel` | Create a thread inside a channel |
+| `message:append` | `channel` \| `thread` | Append a message to a stream |
+| `message:redact` | `channel` \| `thread` | Redact another actor's message |
+| `command:invoke` | `channel` \| `thread` | Append a `command` message part |
+| `command:register` | `org` \| `channel` | Approve a pending slash command registration |
+| `artifact:register` | `channel` \| `thread` | Upload an artifact (`message:append` also suffices) |
+| `artifact:admin` | `channel` \| `thread` | Soft-delete another actor's artifact |
+| `grant:create` | `org` | Issue or revoke grants, inspect other actors' grants and resolve permission requests |
+| `audit:read` | `org` | Export audit rows and run hash-chain verification |
+| `memory:promote` | `org` | Promote a derived memory unit org-wide (`memory` plugin) |
+| `webhook:subscribe` | `org` | Register webhook subscriptions (`webhooks` plugin) |
+| `webhook:read` | `org` | List webhook subscriptions (`webhooks` plugin) |
+| `bridge:telegram:manage` | `org` | Manage Telegram bridge setups for any human actor (`telegram-bridge` plugin) |
+
+Custom runtimes can define their own capability names on top of the same grant table. For example, `AgentKernel` checks `tool:execute:<toolName>` before letting the Pi coding agent invoke a tool.
+
+### Atomic grant consumption
+
+Grants support two built-in limits:
+
+- `expiresAt`: ISO-8601 UTC timestamp after which the grant stops matching reads. The row stays intact for audit history.
+- `maxUses`: hard cap on consumptions.
+
+Every capability-backed write consumes one use inside the same SQL transaction as the write itself using an atomic `UPDATE grants SET uses_count = uses_count + 1 WHERE ... RETURNING id`. Two concurrent requests racing for a `maxUses: 1` grant cannot both succeed: the second transaction rolls back with `403 PERMISSION_DENIED`. When `uses_count` reaches `maxUses`, core deactivates the grant and emits `grant.revoked` with `autoRevoked: true`.
+
+Need to cut off a misbehaving agent immediately? `POST /v1/actors/:actorId/revoke-grants` revokes every active grant held by that actor in one call and emits a `grant.revoked` event with `bulk: true` for each revoked grant.
+
+## Purpose-aware permission requests
+
+When an agent lacks a grant, failing silently or returning a bare `403` leaves the user with no way to unblock the task. Instead, `message-layer` supports a complete approval loop:
+
+```text
+attempt -> deny -> open PermissionRequest (with context) -> human approves -> grant issued -> retry
+```
+
+On `POST /v1/messages`, passing `autoRequestOnDeny: true` converts a missing `message:append` or `command:invoke` grant into a `200` response with `{ denied: true, requestId, capability, resourceType, resourceId }` and persists structured `context` alongside the request:
+
+```json
+{
+  "kind": "message.append",
+  "streamType": "channel",
+  "streamId": "chn_01",
+  "idempotencyKey": "deploy-42-announce",
+  "partCount": 1,
+  "parts": [
+    { "index": 0, "type": "text", "text": "Ready to deploy build 42." }
+  ]
+}
+```
+
+Text previews are truncated to 500 characters and non-text parts record their `type` and top-level keys, so the reviewer sees what the agent tried to do before clicking approve. For other capabilities (such as `tool:execute:bash` or `channel:create`), callers open requests explicitly via `POST /v1/permission-requests` with their own `context` payload.
+
+### Approval modes
+
+When an admin calls `POST /v1/permission-requests/:requestId/resolve` with `approve: true`, core issues a matching grant automatically. Combining `expiresAt` and `maxUses` expresses four standard approval patterns:
+
+| Pattern | `expiresAt` | `maxUses` |
+| --- | --- | --- |
+| Approve once | `null` | `1` |
+| Approve for a time window | ISO-8601 timestamp | `null` |
+| Approve for a window and call budget | ISO-8601 timestamp | `N` |
+| Approve indefinitely | `null` | `null` |
+
+A permission request can only be resolved once. Calling resolve on an already approved or denied request returns `400 VALIDATION`.

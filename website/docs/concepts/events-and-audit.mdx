@@ -1,0 +1,86 @@
+---
+title: Events and audit
+description: Domain events, stream replay versus WebSocket push, read cursors and the tamper-evident per-org audit hash chain.
+---
+
+Every state transition in `message-layer` writes its domain record, appends a `DomainEvent` row and extends the per-org audit hash chain inside the same SQL transaction.
+
+## Domain events
+
+Each event has four top-level fields:
+
+```json
+{
+  "type": "message.appended",
+  "payload": { "messageId": "msg_01", "actorId": "act_01" },
+  "streamSeq": 42,
+  "createdAt": "2026-06-15T18:30:00.000Z"
+}
+```
+
+Stream-scoped events carry a non-null `streamSeq`. Org-scoped events carry `streamSeq: null`.
+
+| Event type | Scope | Trigger |
+| --- | --- | --- |
+| `org.created` | `org` | Organization created |
+| `channel.created` | `stream` | Channel created |
+| `thread.created` | `stream` | Thread created |
+| `message.appended` | `stream` | Message appended to a channel or thread |
+| `message.redacted` | `stream` | Message redacted |
+| `mention.recorded` | `stream` | `mention` part targeted an actor in the same org |
+| `command.invoked` | `stream` | `command` part appended (includes `commandId` and `ownerActorId` when registered) |
+| `command.registration_requested` | `org` | Slash command registration opened (`command:register` request) |
+| `command.registered` | `org` | Admin approved a slash command registration |
+| `command.deleted` | `org` | Command owner or admin disabled a command |
+| `membership.updated` | `org` | Org or channel membership added or removed |
+| `cursor.updated` | `stream` | Actor updated its stream cursor |
+| `grant.created` | `org` | Capability grant created |
+| `grant.revoked` | `org` | Grant revoked manually, in bulk (`bulk: true`) or automatically (`autoRevoked: true`) |
+| `permission_request.created` | `org` | Permission request opened |
+| `permission_request.resolved` | `org` | Permission request approved or denied |
+| `privacy_policy.updated` | `org` | Org privacy policy changed |
+| `artifact.registered` | `stream` | Binary artifact registered on a stream |
+| `artifact.deleted` | `stream` | Artifact soft-deleted |
+| `memory.promoted` | `org` | Derived memory unit promoted org-wide |
+| `audit.logged` | `org` | Audit record logged |
+| `client.registered` | `org` | Client endpoint registered |
+
+## Replay and realtime delivery
+
+Two built-in transports expose stream events:
+
+1. **HTTP replay** (`GET /v1/streams/:streamId/subscribe?fromSeq=N`) returns durable events with `streamSeq > N` in ascending `streamSeq` order. Events on the stream without a `streamSeq` are included when `fromSeq` is `0`.
+2. **WebSocket push** (`GET /v1/ws` via the `websocket` plugin) replays durable events with `streamSeq > fromSeq` from SQL first, then forwards live events from the in-process `EventBus`.
+
+Keep two rules in mind when building consumers:
+
+- **Stream subscriptions only deliver stream-scoped events.** Org-scoped events such as `permission_request.created`, `permission_request.resolved`, `grant.created` and `command.registered` do not arrive on a channel subscription. Use the `webhooks` plugin or poll `GET /v1/permission-requests/:requestId` (wrapped by `client.waitForPermissionResolution` in the SDK) to react to org-scoped events.
+- **Deduplicate by `streamSeq`.** When combining replay with live push, an event written during the handoff window can appear in both. Because `streamSeq` is immutable and gap-free within a stream, ignoring events with `streamSeq <= lastProcessedSeq` handles overlap cleanly.
+
+For serverless or multi-isolate deployments where the in-process `EventBus` cannot push across processes, pair Postgres with `@neon/durable-streams` and Neon Realtime. See [Neon BaaS deployment](/deployment/neon-baas).
+
+## Read cursors
+
+Each actor has an independent read cursor per stream storing two watermarks:
+
+- `lastSeenSeq`: highest `streamSeq` delivered to the client (useful for unread badges).
+- `lastAckSeq`: highest `streamSeq` fully processed by the client or agent (useful for crash recovery).
+
+Write cursors with `POST /v1/cursors` and read them back with `GET /v1/streams/:streamId/cursor`. Both endpoints enforce stream privacy and return `403` for private streams the principal cannot read.
+
+## Tamper-evident audit log
+
+Every emitted event is mirrored into a per-org, append-only `audit_events` table where each row hashes the previous row's `eventHash` together with its own canonicalized payload:
+
+```text
+row[0]: prevHash = null,          eventHash = sha256(null || row[0])
+row[1]: prevHash = row[0].hash,   eventHash = sha256(row[0].hash || row[1])
+row[2]: prevHash = row[1].hash,   eventHash = sha256(row[1].hash || row[2])
+```
+
+Any principal holding the `audit:read` scope can:
+
+- Export rows with `GET /v1/audit/rows?actorId=...&limit=...` (capped at `5000` rows per request).
+- Recompute the full chain on the server with `GET /v1/audit/verify`, returning `{ valid: boolean, firstBadIndex: number | null, total: number }`.
+
+If any row in SQL was altered or deleted out of band, `valid` flips to `false` and `firstBadIndex` identifies the exact position where the chain broke.

@@ -1,0 +1,186 @@
+---
+title: Orgs, streams and messages
+description: Manage organizations, actors, channel memberships, threads, messages, cursors and HTTP stream replay with MessageLayerClient.
+---
+
+These methods cover the core tenant, stream and messaging lifecycle on `MessageLayerClient`.
+
+## Organizations
+
+### `createOrg(name)`
+
+Creates a new organization. Requires no `principal` (still gated by `apiKey` if `api-key-header-auth` is enabled).
+
+```typescript
+const { orgId } = await boot.createOrg("Acme Workspace");
+```
+
+### `deleteOrg(orgId)`
+
+Deletes an organization and its resources. Requires the `org:admin` capability.
+
+```typescript
+await admin.deleteOrg(orgId);
+```
+
+## Actors and org members
+
+### `createActor(input)`
+
+Creates a `human`, `agent` or `app` actor inside an org. Requires no `principal`.
+
+```typescript
+const { actorId } = await boot.createActor({
+  orgId,
+  displayName: "Deploy Bot",
+  actorType: "agent",
+});
+```
+
+### `listActors()`
+
+Returns every actor in the principal's org (`Promise<Actor[]>`).
+
+```typescript
+const actors = await client.listActors();
+// [{ actorId, displayName, actorType, createdAt }]
+```
+
+### `listMembers()`
+
+Returns org memberships (`Promise<OrgMember[]>`).
+
+```typescript
+const members = await client.listMembers();
+// [{ actorId, displayName, actorType, role }]
+```
+
+## Channels and membership
+
+### `listChannels()`
+
+Lists channels visible to the principal (public channels and private channels the principal belongs to).
+
+```typescript
+const channels = await client.listChannels();
+// [{ id, name, visibility }]
+```
+
+### `createChannel(name, visibility?)`
+
+Creates a channel. Requires `channel:create`.
+
+:::note[Visibility default]
+`createChannel` defaults `visibility` to `"public"` in the SDK, whereas `POST /v1/channels` defaults to `"private"` when `visibility` is omitted from the JSON body. Pass `"private"` or `"public"` explicitly when creating sensitive channels.
+:::
+
+```typescript
+const { channelId } = await client.createChannel("incidents", "private");
+```
+
+### `deleteChannel(channelId)`
+
+Deletes a channel. Requires being the channel creator or holding `channel:admin`.
+
+```typescript
+await client.deleteChannel(channelId);
+```
+
+### `addChannelMember(channelId, actorId, role?)`
+
+Adds an org actor to a channel. `role` defaults to `"member"`. Required before an actor can read or write in a private channel.
+
+```typescript
+await client.addChannelMember(channelId, agentId, "member");
+```
+
+### `removeChannelMember(channelId, actorId)`
+
+Removes a member from a channel. Any actor can remove itself without `channel:admin`.
+
+### `listChannelMembers(channelId)`
+
+Returns `Promise<ChannelMember[]>` (`{ actorId, role, createdAt }`) for a readable channel.
+
+## Threads
+
+### `createThread(channelId, parentMessageId, visibility?)`
+
+Creates a thread anchored to a message inside `channelId`. Requires `thread:create` on the channel. Like `createChannel`, the SDK defaults `visibility` to `"public"` (attempting to create a `"public"` thread inside a `"private"` channel fails with `400`).
+
+```typescript
+const { threadId } = await client.createThread(channelId, messageId, "private");
+```
+
+### `listThreads(channelId)`
+
+Returns `Promise<Thread[]>` (`{ id, parentMessageId, visibility }`) for a channel.
+
+## Messages
+
+### `appendMessage(input)`
+
+Appends a structured message to a channel or thread. Requires `message:append` (plus `command:invoke` if `parts` includes a `command` part).
+
+```typescript
+const result = await client.appendMessage({
+  streamId: channelId,
+  streamType: "channel",
+  parts: [
+    { type: "text", payload: { text: "Build 42 passed all checks." } },
+    { type: "mention", payload: { actorId: aliceId } },
+  ],
+  idempotencyKey: crypto.randomUUID(),
+  autoRequestOnDeny: true,
+});
+
+if (!result.ok && result.denied) {
+  console.log("Permission request opened:", result.permissionRequestId);
+} else if (result.ok) {
+  console.log("Message ID:", result.messageId);
+}
+```
+
+### `listMessages(streamId, options?)`
+
+Lists messages in ascending `streamSeq` order.
+
+```typescript
+const messages = await client.listMessages(channelId, {
+  afterSeq: 10,
+  limit: 50,
+});
+```
+
+Each `MessageRecord` contains `id`, `streamSeq`, `actorId`, `createdAt`, `redacted`, `redactedAt` and `parts`.
+
+### `redactMessage(messageId, reason?)`
+
+Redacts a message's parts while keeping its `streamSeq` slot. Allowed for the author or principals with `message:redact`.
+
+```typescript
+await client.redactMessage(messageId, "Contained a rotated test token");
+```
+
+## Cursors and event replay
+
+### `updateCursor(streamId, lastSeenSeq, lastAckSeq?)`
+
+Updates the principal's read cursor on a stream (`lastAckSeq` defaults to `lastSeenSeq`).
+
+```typescript
+await client.updateCursor(channelId, 42, 40);
+```
+
+### `getCursor(streamId)`
+
+Returns `{ lastSeenSeq, lastAckSeq, updatedAt } | null` for the principal on `streamId`.
+
+### `listStreamEvents(streamId, options?)`
+
+Replays durable stream events over HTTP (`GET /v1/streams/:streamId/subscribe`). Useful when a stateless worker needs catch-up replay without opening a WebSocket.
+
+```typescript
+const events = await client.listStreamEvents(channelId, { fromSeq: 40 });
+// [{ id, type, streamSeq, createdAt, payload }]
+```

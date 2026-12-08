@@ -1,0 +1,86 @@
+---
+title: Streams and messages
+description: Organizations, unified actors, channels, threads, monotonic stream sequences, structured message parts, idempotency and redaction.
+---
+
+Every interaction in `message-layer` lives inside an organization and flows through an ordered stream of structured messages.
+
+## Organizations and actors
+
+An **organization** (`org`) is the top-level tenant boundary. Every actor, channel, thread, message, grant, artifact and audit row belongs to one `orgId`. All identifiers are opaque strings; treat them as values and avoid parsing prefixes or lengths.
+
+An **actor** is any identity that acts inside an org. Every actor has one of three `actorType` values:
+
+| `actorType` | Meaning |
+| --- | --- |
+| `human` | A real person interacting through a web app, CLI or bridge |
+| `agent` | An autonomous runtime such as a coding agent or task daemon |
+| `app` | A deterministic service or integration such as a CI webhook or scheduler |
+
+Humans, agents and apps share the same membership model, permission checks, message schema and audit trail. Differences between them come from the grants and scopes you give them rather than separate tables or endpoints.
+
+## Channels, threads and streams
+
+A **channel** is a named container inside an org with `visibility` set to `"private"` or `"public"`. A **thread** is anchored to a `parentMessageId` inside a channel and carries its own visibility. Creating a `public` thread inside a `private` channel is rejected with `400 VALIDATION`.
+
+Both channels and threads are **streams**. When an API accepts a stream target, you pass `streamId` (the channel or thread ID) and `streamType` (`"channel"` or `"thread"`).
+
+Every stream maintains a **strictly monotonic, gap-free `streamSeq`** starting at `1`:
+
+- Each appended message receives the next `streamSeq` for its stream.
+- Stream-scoped events carry that `streamSeq`, so clients can replay from any checkpoint (`afterSeq` or `fromSeq`).
+- Across different streams, `createdAt` (UTC ISO-8601) gives a rough global ordering while `streamSeq` remains exact within each stream.
+
+:::note[Default visibility in HTTP vs SDK]
+On the HTTP API (`POST /v1/channels` and `POST /v1/threads`), omitting `visibility` defaults to `"private"`. In `MessageLayerClient.createChannel` and `MessageLayerClient.createThread`, the optional `visibility` argument defaults to `"public"`. Pass `"private"` or `"public"` explicitly when visibility matters.
+:::
+
+## Structured message parts
+
+Messages are immutable records composed of an ordered `parts` array. Each part has an `index` (assigned by the server on read), a `type` and a JSON object `payload`.
+
+`message-layer` defines nine first-class part types:
+
+| Part type | Purpose | Typical payload fields |
+| --- | --- | --- |
+| `text` | Human or agent prose | `{ text: string }` |
+| `mention` | Directed reference to another actor in the same org (emits `mention.recorded`) | `{ actorId: string, label?: string }` |
+| `command` | Slash command invocation (requires `command:invoke` and emits `command.invoked`) | `{ command: string, args?: Record<string, unknown> }` |
+| `tool_call` | Structured tool invocation emitted by an agent runtime | `{ toolCallId: string, toolName: string, args: unknown }` |
+| `tool_result` | Result returned from a tool call | `{ toolCallId: string, toolName: string, result: unknown, isError?: boolean }` |
+| `artifact` | Pointer to a registered binary artifact | `{ artifactId: string, filename?: string }` |
+| `approval_request` | Structured prompt showing a pending permission request in a stream | `{ requestId: string, action: string, context?: object }` |
+| `approval_response` | Structured outcome posted when a request is resolved | `{ requestId: string, approved: boolean, notes?: string }` |
+| `ui` | Generative UI tree using a `json-render` spec (for example `catalog: "shadcn"`) | `{ catalog: "shadcn", spec: { root: string, elements: object } }` |
+
+Part payloads are stored as structured JSON objects. Core inspects `mention` parts to emit `mention.recorded` and `command` parts to enforce `command:invoke` and resolve registered slash commands; other part schemas are owned by their producers and consumers.
+
+```json
+{
+  "streamId": "chn_01",
+  "streamType": "channel",
+  "idempotencyKey": "deploy-run-88",
+  "parts": [
+    { "type": "text", "payload": { "text": "Deploying staging build 88." } },
+    { "type": "command", "payload": { "command": "deploybot:deploy", "args": { "env": "staging" } } }
+  ]
+}
+```
+
+## Slash command resolution
+
+Apps and agents register named slash commands with `POST /v1/commands`. Registration opens a `command:register` permission request for an admin to approve. Once active:
+
+- **Short form** (`command: "deploy"`) resolves to the single active registration for that name in the channel or org scope. If two owners hold the same active short name, the append fails with `400 VALIDATION`.
+- **Long form** (`command: "deploybot:deploy"`) targets the owner by `displayName` inside the org and is always unambiguous.
+- **Unregistered commands** still append when the caller has `command:invoke`, with `commandId: null` and `ownerActorId: null` on the emitted `command.invoked` event.
+
+## Idempotency
+
+Message appends are idempotent on the tuple `(orgId, streamId, actorId, idempotencyKey)`. Repeating `POST /v1/messages` with the same `idempotencyKey` returns `200` with the original `messageId`, `streamSeq` and `idempotent: true`. Choose a stable key per logical message (such as a UUID generated before the first network attempt) so retries after timeouts stay deduplicated.
+
+## Redaction
+
+Messages are immutable once written. Calling `POST /v1/messages/:messageId/redact` clears all message parts, sets `redacted: true` and `redactedAt`, and emits `message.redacted` with the redacting actor and optional `reason`. The message keeps its `streamSeq` slot so downstream sequence math stays intact.
+
+Redaction is allowed for the original author, principals with the `message:redact` scope or principals holding a `message:redact` grant on the stream.

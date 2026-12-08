@@ -1,0 +1,46 @@
+---
+title: WebSocket protocol
+description: Realtime stream subscriptions over GET /v1/ws with query or token authentication, durable SQL replay and live JSON event frames.
+---
+
+Enable the `websocket` plugin to mount `GET /v1/ws` (configurable via `path`) on the HTTP server.
+
+## Connecting and authenticating
+
+Supply the principal through one of three mechanisms on upgrade:
+
+1. `x-principal` HTTP header (Node.js clients such as `ws`)
+2. `?principal=<url-encoded-json>` query parameter (browsers)
+3. `?token=<hs256-jwt>` when `principal-token-auth` is enabled
+
+When `api-key-header-auth` is enabled without `principal-token-auth`, pass the API key via the configured header (`x-api-key`) or matching query parameter (`?x-api-key=...`).
+
+## Client-to-server frames
+
+Every frame is a UTF-8 JSON object:
+
+```json
+{ "type": "subscribe", "streamId": "chn_01", "streamType": "channel", "fromSeq": 0 }
+```
+
+| `type` | Fields | Behavior |
+| --- | --- | --- |
+| `subscribe` | `streamId: string`, `streamType?: "channel" \| "thread"`, `fromSeq?: number` | Checks stream privacy, replays durable events with `streamSeq > fromSeq` from SQL, then streams live events from the in-process `EventBus` |
+| `unsubscribe` | `streamId: string` | Stops live forwarding for `streamId` |
+| `ping` | none | Replies with `{ "type": "pong" }` |
+
+## Server-to-client frames
+
+| `type` | Shape | When sent |
+| --- | --- | --- |
+| `welcome` | `{ "type": "welcome", "actorId": "...", "orgId": "..." }` | Immediately after a valid upgrade |
+| `subscribed` | `{ "type": "subscribed", "streamId": "...", "lastSeq": 42 }` | After durable replay completes and live forwarding is active |
+| `event` | `{ "type": "event", "event": { "type", "payload", "streamSeq", "createdAt" } }` | For each replayed or live stream event |
+| `pong` | `{ "type": "pong" }` | In response to `ping` |
+| `error` | `{ "type": "error", "error": "...", "code"?: "PERMISSION_DENIED" \| "VALIDATION" \| "NOT_FOUND" }` | On malformed frames or private stream access denials |
+
+## Delivery semantics
+
+- Subscribing to a private channel or thread you do not belong to emits an `error` frame with `code: "PERMISSION_DENIED"` and leaves the connection open for other streams.
+- Stream subscriptions deliver stream-scoped events only. Org-scoped events (`permission_request.*`, `grant.*`, `command.registered`) are delivered via the `webhooks` plugin or polled over HTTP.
+- Deduplicate incoming events by `streamSeq` to handle overlap during the replay-to-live handoff.

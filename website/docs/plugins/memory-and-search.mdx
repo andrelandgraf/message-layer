@@ -1,0 +1,53 @@
+---
+title: Memory and search plugins
+description: Derive deduplicated, privacy-scoped memory units from messages and run mixed-entity lexical search across your org.
+---
+
+## `memory`
+
+Import: `import { memoryPlugin, registerMemoryIndexProvider } from "message-layer/plugins/memory"`
+Name: `"memory"`
+
+The `memory` plugin derives reusable **memory units** from text parts of `message.appended` events. Units are normalized, chunked, deduplicated by content hash and tagged with extracted keywords, keeping provenance links in `memory_source_messages`. When a source message is redacted (`message.redacted`), its provenance edge is removed and any unit with zero live source messages is deleted.
+
+Source `streamId`, `streamType` and `visibility` are snapshotted on insert so derived knowledge respects the same privacy boundary as its source stream. Reads delegate to core's `assertCanReadStream`.
+
+Promoting a memory unit org-wide goes through `MessageLayer.recordMemoryPromotion` (requiring `memory:promote`), which writes `memory.promoted` into the per-org audit log before the plugin flips `promoted: true`.
+
+### Routes added
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/v1/memory?streamId=...` | List memory units bound to a readable stream |
+| `GET` | `/v1/memory?promoted=true` | List org-wide promoted memory units (combine with `streamId` to filter within one stream) |
+| `GET` | `/v1/memory/search?q=...&streamId=...&limit=...` | Lexical search across readable and promoted memory (default `limit: 20`, max `100`) |
+| `GET` | `/v1/memory/:memoryId` | Fetch one memory unit with provenance and keywords |
+| `POST` | `/v1/memory/:memoryId/promote` | Promote a memory unit org-wide (`{ summary?: string }`, requires `memory:promote`) |
+
+### Composing with `search`
+
+`registerMemoryIndexProvider(handler)` lets other plugins subscribe to `MemoryIndexEvent` updates. When both `memory` and `search` are enabled, `search` indexes memory units automatically. Neither plugin requires the other.
+
+## `search`
+
+Import: `import { searchPlugin } from "message-layer/plugins/search"`
+Name: `"search"`
+
+Maintains a `search_documents` index populated from domain events (`membership.updated`, `channel.created`, `thread.created`, `message.appended`, `message.redacted` and optional `MemoryIndexEvent`s). Every hit is privacy-filtered against core `assertCanReadStream` and org membership checks before being returned.
+
+### Routes added
+
+| Method | Path | Purpose |
+| --- | --- | --- |
+| `GET` | `/v1/search?q=...` | Mixed-entity ranked search across `actor`, `channel`, `thread`, `message` and `memory` |
+| `GET` | `/v1/search/suggest?q=...` | Lightweight autosuggest for actors, channels and threads (capped at `20` items) |
+
+### Query parameters on `GET /v1/search`
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| `q` | `string` | required | Search query |
+| `entityTypes` | comma-separated | all | Subset of `actor,channel,thread,message,memory` |
+| `streamId` | `string` | all | Restrict stream-scoped hits to one stream |
+| `actorType` | `"human" \| "agent" \| "app"` | all | Restrict `actor` hits by type |
+| `limit` | `integer` | `20` (max `100`) | Maximum hits returned |

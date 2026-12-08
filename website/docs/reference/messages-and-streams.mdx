@@ -1,0 +1,147 @@
+---
+title: Messages, streams and cursors
+description: Append structured messages, redact content, list messages in streamSeq order, replay stream events and track read cursors.
+---
+
+## `POST /v1/messages`
+
+Appends a structured message to a channel or thread. Requires read access to the stream plus `message:append` (and `command:invoke` if `parts` includes a `command` part). Idempotent on `(orgId, streamId, actorId, idempotencyKey)`.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `streamId` | `string` | yes | Channel or thread ID |
+| `streamType` | `"channel" \| "thread"` | yes | Stream kind |
+| `parts` | `MessagePart[]` | yes | Ordered array of `{ type, payload }` objects |
+| `idempotencyKey` | `string` | yes | Stable client-chosen dedupe key |
+| `autoRequestOnDeny` | `boolean` | no | When `true`, missing grants open a purpose-aware permission request and return `200` instead of `403` |
+
+`MessagePart.type` accepts `text`, `mention`, `command`, `tool_call`, `tool_result`, `artifact`, `approval_request`, `approval_response` and `ui`.
+
+**Response `200` (appended or idempotent replay)**
+
+```json
+{ "messageId": "msg_01", "streamSeq": 1, "idempotent": false }
+```
+
+**Response `200` (denied with `autoRequestOnDeny: true`)**
+
+```json
+{
+  "denied": true,
+  "requestId": "req_01",
+  "capability": "message:append",
+  "resourceType": "channel",
+  "resourceId": "chn_01"
+}
+```
+
+## `POST /v1/messages/:messageId/redact`
+
+Clears a message's parts and marks `redacted: true` while preserving its `streamSeq` slot. Allowed for the original author or principals with `message:redact` (scope or stream grant).
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reason` | `string` | no | Free-form reason recorded on the `message.redacted` event |
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+## `GET /v1/streams/:streamId/messages`
+
+Lists messages in a stream in ascending `streamSeq` order. Requires read access to the stream.
+
+**Query parameters**
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| `afterSeq` | `integer` | `0` | Return messages with `streamSeq > afterSeq` |
+| `limit` | `integer` | `50` | Maximum messages to return |
+
+**Response `200`**
+
+```json
+{
+  "messages": [
+    {
+      "id": "msg_01",
+      "streamSeq": 1,
+      "actorId": "act_01",
+      "createdAt": "2026-06-15T18:06:00.000Z",
+      "redacted": false,
+      "redactedAt": null,
+      "parts": [
+        { "index": 0, "type": "text", "payload": { "text": "Ready to deploy build 42." } }
+      ]
+    }
+  ]
+}
+```
+
+## `GET /v1/streams/:streamId/subscribe`
+
+Replays durable stream events from SQL in ascending `streamSeq` order. Requires read access to the stream.
+
+**Query parameters**
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| `fromSeq` | `integer` | `0` | Return events with `streamSeq > fromSeq` (events with `streamSeq: null` are included when `fromSeq` is `0`) |
+
+**Response `200`**
+
+```json
+{
+  "events": [
+    {
+      "id": "evt_01",
+      "type": "message.appended",
+      "payload": { "messageId": "msg_01", "actorId": "act_01" },
+      "streamSeq": 1,
+      "createdAt": "2026-06-15T18:06:00.000Z"
+    }
+  ]
+}
+```
+
+## `POST /v1/cursors`
+
+Updates the principal's read cursor on a stream. Returns `403` for unreadable private streams and `404` if the stream does not exist.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `streamId` | `string` | yes | Channel or thread ID |
+| `lastSeenSeq` | `integer` | yes | Highest `streamSeq` delivered |
+| `lastAckSeq` | `integer` | yes | Highest `streamSeq` processed |
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+## `GET /v1/streams/:streamId/cursor`
+
+Reads the principal's cursor on a stream.
+
+**Response `200`**
+
+```json
+{
+  "cursor": {
+    "lastSeenSeq": 10,
+    "lastAckSeq": 9,
+    "updatedAt": "2026-06-15T18:10:00.000Z"
+  }
+}
+```
+
+Returns `{ "cursor": null }` when the principal has not written a cursor for the stream yet.

@@ -26,4 +26,6 @@ jobs:
       - run: pnpm run build
       - run: pnpm --dir examples/neon-baas install --frozen-lockfile
       - run: pnpm --dir examples/neon-baas run typecheck
+      - run: pnpm --dir website install --frozen-lockfile
+      - run: pnpm --dir website run check
       - run: pnpm run test:coverage

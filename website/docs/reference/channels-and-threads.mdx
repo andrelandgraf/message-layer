@@ -1,0 +1,130 @@
+---
+title: Channels and threads
+description: HTTP reference for creating, listing and deleting channels, managing channel members and creating or listing anchored threads.
+---
+
+## `POST /v1/channels`
+
+Creates a channel in the principal's organization. Requires `channel:create`.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Channel name |
+| `visibility` | `"private" \| "public"` | no | Defaults to `"private"` on the HTTP API |
+
+**Response `200`**
+
+```json
+{ "channelId": "chn_01" }
+```
+
+## `GET /v1/channels`
+
+Lists channels readable by the principal (public channels in the org plus private channels the principal is a member of).
+
+**Response `200`**
+
+```json
+{
+  "channels": [
+    {
+      "id": "chn_01",
+      "name": "releases",
+      "visibility": "public",
+      "createdByActorId": "act_01",
+      "createdAt": "2026-06-15T18:01:00.000Z"
+    }
+  ]
+}
+```
+
+## `DELETE /v1/channels/:channelId`
+
+Deletes a channel. Requires being the channel creator or holding `channel:admin`.
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+## `POST /v1/channels/:channelId/members`
+
+Adds an org actor to a channel. Required before an actor can read or post in a private channel. Requires being the channel creator or holding `channel:admin` (via scope or channel grant).
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `actorId` | `string` | yes | Actor to add (must belong to the same org) |
+| `role` | `string` | no | Defaults to `"member"` |
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+## `DELETE /v1/channels/:channelId/members/:actorId`
+
+Removes a member from a channel. An actor can remove itself without `channel:admin`.
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+## `GET /v1/channels/:channelId/members`
+
+Lists members of a channel. Requires read access to the channel.
+
+**Response `200`**
+
+```json
+{
+  "members": [
+    { "actorId": "act_01", "role": "member", "createdAt": "2026-06-15T18:01:00.000Z" }
+  ]
+}
+```
+
+## `POST /v1/threads`
+
+Creates a thread anchored to a parent message inside a channel. Requires read access to the channel and `thread:create` on the channel. Requesting `visibility: "public"` inside a `"private"` channel returns `400 VALIDATION`.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `channelId` | `string` | yes | Parent channel ID |
+| `parentMessageId` | `string` | yes | Message in `channelId` the thread attaches to |
+| `visibility` | `"private" \| "public"` | no | Defaults to `"private"` on the HTTP API |
+
+**Response `200`**
+
+```json
+{ "threadId": "thr_01" }
+```
+
+## `GET /v1/channels/:channelId/threads`
+
+Lists threads in a channel readable by the principal.
+
+**Response `200`**
+
+```json
+{
+  "threads": [
+    {
+      "id": "thr_01",
+      "parentMessageId": "msg_01",
+      "visibility": "private",
+      "createdByActorId": "act_01",
+      "createdAt": "2026-06-15T18:04:00.000Z"
+    }
+  ]
+}
+```
