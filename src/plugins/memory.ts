@@ -759,15 +759,17 @@ export function memoryPlugin(_options?: Record<string, unknown>): ServerPlugin {
           const units = await listMemoryRowsForStream(ctx, principal.orgId, sid);
           for (const unit of units) candidates.set(unit.id, unit);
         }
-        const promoted = await listPromotedMemoryRows(ctx, principal.orgId);
-        for (const unit of promoted) {
-          if (visibleSet.has(unit.sourceStreamId)) {
+        if (!streamIdFilter) {
+          const promoted = await listPromotedMemoryRows(ctx, principal.orgId);
+          for (const unit of promoted) {
+            if (visibleSet.has(unit.sourceStreamId)) {
+              candidates.set(unit.id, unit);
+              continue;
+            }
+            // Promoted entries are readable by any org member regardless of
+            // source stream readability when searching across the org.
             candidates.set(unit.id, unit);
-            continue;
           }
-          // Promoted entries are readable by any org member regardless of
-          // source stream readability (that's the whole point of promotion).
-          candidates.set(unit.id, unit);
         }
 
         const queryTokens = tokenize(q);

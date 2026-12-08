@@ -370,6 +370,7 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
             method: "POST",
             headers,
             body,
+            redirect: endpointCheckOptions.allowPrivateNetworks ? "follow" : "error",
             signal: AbortSignal.timeout(timeoutMs),
           });
           statusCode = response.status;

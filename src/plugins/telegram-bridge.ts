@@ -805,6 +805,19 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
 
       const deliveries = rows.rows.map(async (setup) => {
         if (setup.human_actor_id === authorActorId) return;
+        try {
+          await ctx.service.assertCanReadStream(
+            {
+              actorId: setup.human_actor_id,
+              orgId: event.orgId,
+              scopes: [],
+              provider: "telegram-bridge",
+            },
+            channelId,
+          );
+        } catch {
+          return;
+        }
         const reserved = await ctx.db.query<{ id: string }>(
           `INSERT INTO telegram_bridge_outbound_deliveries(
              id,setup_id,source_message_id,telegram_chat_id,telegram_message_id,attempt_count,last_error,status,created_at,updated_at

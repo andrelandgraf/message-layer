@@ -598,20 +598,26 @@ export class MessageLayerClient {
   // ── Cursors ───────────────────────────────────────────────────────────────
 
   /** Update the read cursor for a stream. */
-  async updateCursor(streamId: string, streamType: "channel" | "thread", lastSeq: number): Promise<void> {
+  async updateCursor(
+    streamId: string,
+    _streamType: "channel" | "thread",
+    lastSeenSeq: number,
+    lastAckSeq = lastSeenSeq,
+  ): Promise<void> {
     await this.request("/v1/cursors", {
       method: "POST",
-      body: { streamId, streamType, lastSeq },
+      body: { streamId, lastSeenSeq, lastAckSeq },
     });
   }
 
   /** Get the current read cursor for a stream. */
-  async getCursor(streamId: string): Promise<{ streamId: string; lastSeq: number } | null> {
-    try {
-      return await this.request(`/v1/streams/${streamId}/cursor`);
-    } catch {
-      return null;
-    }
+  async getCursor(
+    streamId: string,
+  ): Promise<{ lastSeenSeq: number; lastAckSeq: number; updatedAt: string } | null> {
+    const res = await this.request<{
+      cursor: { lastSeenSeq: number; lastAckSeq: number; updatedAt: string } | null;
+    }>(`/v1/streams/${streamId}/cursor`);
+    return res.cursor;
   }
 
   // ── Grants ────────────────────────────────────────────────────────────────

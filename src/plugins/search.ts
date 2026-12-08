@@ -737,7 +737,7 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
           params.push(...parsed.entityTypes);
         }
         if (parsed.streamId) {
-          sql += ` AND (source_stream_id=? OR (entity_type='actor'))`;
+          sql += ` AND source_stream_id=?`;
           params.push(parsed.streamId);
         }
         if (parsed.actorType) {

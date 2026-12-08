@@ -703,7 +703,7 @@ export class MessageLayer {
    * Returns the channel id a stream resolves to (for threads), or null if the
    * stream does not exist.
    */
-  private async resolveStreamChannel(streamId: string, streamType: StreamType): Promise<{ orgId: string; channelId: string; visibility: Visibility } | null> {
+  private async resolveStreamChannel(streamId: string, streamType: StreamType): Promise<{ orgId: string; channelId: string; visibility: Visibility; parentVisibility?: Visibility } | null> {
     if (streamType === "channel") {
       const channel = await this.loadChannel(streamId);
       if (!channel) return null;
@@ -711,10 +711,17 @@ export class MessageLayer {
     }
     const thread = await this.loadThread(streamId);
     if (!thread) return null;
-    return { orgId: thread.orgId, channelId: thread.channelId, visibility: thread.visibility };
+    const parent = await this.loadChannel(thread.channelId);
+    return {
+      orgId: thread.orgId,
+      channelId: thread.channelId,
+      visibility: thread.visibility,
+      parentVisibility: parent?.visibility,
+    };
   }
 
   private async assertStreamReadable(principal: Principal, streamId: string, streamType: StreamType): Promise<void> {
+    await this.assertOrgActor(principal);
     const resolved = await this.resolveStreamChannel(streamId, streamType);
     if (!resolved) {
       throw new NotFoundError(`${streamType} not found: ${streamId}`);
@@ -722,12 +729,22 @@ export class MessageLayer {
     if (resolved.orgId !== principal.orgId) {
       throw new PermissionError("stream not in principal org");
     }
-    if (resolved.visibility === "public") return;
-    // private channels/threads require channel membership
+    if (resolved.visibility === "public" && resolved.parentVisibility !== "private") return;
+    // Private channels (and any thread inside them) require channel membership.
     const isMember = await this.isChannelMember(principal.orgId, principal.actorId, resolved.channelId);
     if (!isMember) {
       throw new PermissionError("stream is private and principal is not a member of the owning channel");
     }
+  }
+
+  async assertPrincipalInOrg(principal: Principal): Promise<void> {
+    await this.assertOrgActor(principal);
+  }
+
+  async hasOrgGrant(principal: Principal, capability: string): Promise<boolean> {
+    await this.assertOrgActor(principal);
+    if (principal.scopes.includes(capability)) return true;
+    return this.hasGrant(principal, capability, "org", principal.orgId);
   }
 
   /**
@@ -737,8 +754,8 @@ export class MessageLayer {
    * than its source unless explicitly promoted.
    */
   async assertCanReadStream(principal: Principal, streamId: string, streamType?: StreamType): Promise<void> {
-    const resolved = streamType ?? (await this.inferStreamType(streamId));
     await this.assertOrgActor(principal);
+    const resolved = streamType ?? (await this.inferStreamType(streamId));
     await this.assertStreamReadable(principal, streamId, resolved);
   }
 
@@ -752,6 +769,7 @@ export class MessageLayer {
     streamId: string,
     streamType?: StreamType,
   ): Promise<{ orgId: string; streamType: StreamType; visibility: Visibility; channelId: string }> {
+    await this.assertOrgActor(principal);
     const resolved = streamType ?? (await this.inferStreamType(streamId));
     await this.assertCanReadStream(principal, streamId, resolved);
     const info = await this.resolveStreamChannel(streamId, resolved);
@@ -844,6 +862,45 @@ export class MessageLayer {
     const deletedAt = this.ts();
 
     await this.db.tx(async (tx) => {
+      // Optional plugin tables that hold FKs to organizations/actors/channels.
+      const telegramChildTables = [
+        "telegram_bridge_inbound_updates",
+        "telegram_bridge_outbound_deliveries",
+      ];
+      for (const table of telegramChildTables) {
+        const exists = await this.txQueryOne<{ reg: string | null }>(
+          tx,
+          "SELECT to_regclass(?) AS reg",
+          [table],
+        );
+        if (exists?.reg) {
+          await this.txQuery(
+            tx,
+            `DELETE FROM ${table} WHERE setup_id IN (SELECT id FROM telegram_bridge_setups WHERE org_id=?)`,
+            [orgId],
+          );
+        }
+      }
+      const optionalOrgTables = [
+        "webhook_deliveries",
+        "webhook_subscriptions",
+        "durable_stream_chunks",
+        "durable_streams",
+        "telegram_bridge_setups",
+        "memory_units",
+        "search_documents",
+      ];
+      for (const table of optionalOrgTables) {
+        const exists = await this.txQueryOne<{ reg: string | null }>(
+          tx,
+          "SELECT to_regclass(?) AS reg",
+          [table],
+        );
+        if (exists?.reg) {
+          await this.txQuery(tx, `DELETE FROM ${table} WHERE org_id=?`, [orgId]);
+        }
+      }
+
       // Children of messages come first.
       await this.txQuery(
         tx,
@@ -997,6 +1054,21 @@ export class MessageLayer {
       });
     }
 
+    // Best-effort blob cleanup before deleting metadata rows.
+    const existingThreads = await this.query<{ id: string }>(
+      "SELECT id FROM threads WHERE org_id=? AND channel_id=?",
+      [principal.orgId, channelId],
+    );
+    const cleanupStreamIds = [channelId, ...existingThreads.map((row) => row.id)];
+    const artifactPlaceholders = cleanupStreamIds.map(() => "?").join(",");
+    const artifactRows = await this.query<{ storage_key: string }>(
+      `SELECT storage_key FROM artifacts WHERE org_id=? AND stream_id IN (${artifactPlaceholders})`,
+      [principal.orgId, ...cleanupStreamIds],
+    );
+    for (const row of artifactRows) {
+      await this.storage.delete(row.storage_key).catch(() => {});
+    }
+
     const events = await this.db.tx(async (tx) => {
       const threadRows = await this.txQuery<{ id: string }>(
         tx,
@@ -1029,15 +1101,28 @@ export class MessageLayer {
         );
         await this.txQuery(
           tx,
+          `DELETE FROM cursors WHERE org_id=? AND stream_id IN (${placeholders})`,
+          streamArgs,
+        );
+        await this.txQuery(
+          tx,
           `DELETE FROM stream_counters WHERE stream_id IN (${streamIds.map(() => "?").join(",")})`,
           streamIds,
         );
         await this.txQuery(
           tx,
-          `UPDATE artifacts
-             SET deleted=1, deleted_at=?, deleted_by_actor_id=?
-           WHERE org_id=? AND stream_id IN (${placeholders}) AND deleted=0`,
-          [this.ts(), principal.actorId, principal.orgId, ...streamIds],
+          `DELETE FROM artifacts WHERE org_id=? AND stream_id IN (${placeholders})`,
+          streamArgs,
+        );
+        await this.txQuery(
+          tx,
+          `DELETE FROM grants WHERE org_id=? AND resource_type IN ('channel','thread') AND resource_id IN (${placeholders})`,
+          streamArgs,
+        );
+        await this.txQuery(
+          tx,
+          `DELETE FROM permission_requests WHERE org_id=? AND resource_type IN ('channel','thread') AND resource_id IN (${placeholders})`,
+          streamArgs,
         );
       }
 
@@ -1123,6 +1208,7 @@ export class MessageLayer {
     await this.assertOrgActor(principal);
     const channel = await this.loadChannel(channelId);
     if (!channel) throw new NotFoundError(`channel not found: ${channelId}`);
+    if (channel.orgId !== principal.orgId) throw new PermissionError("channel not in principal org");
     const allowed =
       principal.scopes.includes("channel:admin") ||
       channel.createdByActorId === principal.actorId ||
@@ -1171,6 +1257,10 @@ export class MessageLayer {
     const channel = await this.loadChannel(channelId);
     if (!channel) throw new NotFoundError(`channel not found: ${channelId}`);
     if (channel.orgId !== principal.orgId) throw new PermissionError("channel not in principal org");
+    await this.assertStreamReadable(principal, channelId, "channel");
+    if (channel.visibility === "private" && visibility === "public") {
+      throw new ValidationError("cannot create a public thread inside a private channel");
+    }
 
     const parent = await this.queryOne<{ id: string; stream_id: string }>(
       "SELECT id, stream_id FROM messages WHERE id=? AND org_id=?",
@@ -1318,6 +1408,21 @@ export class MessageLayer {
     // Privacy: must be in org + stream must be readable (membership for private).
     await this.assertStreamReadable(principal, input.streamId, streamType);
     const { mentions, commands } = await this.validateAppendParts(principal, input, parts);
+
+    // Check idempotency BEFORE checking/consuming capability grants so retries
+    // after exhausting a single-use grant return the original message instead
+    // of failing with PermissionError.
+    const preExisting = await this.queryOne<{ id: string; stream_seq: number }>(
+      "SELECT id,stream_seq FROM messages WHERE org_id=? AND stream_id=? AND actor_id=? AND idempotency_key=?",
+      [principal.orgId, input.streamId, principal.actorId, input.idempotencyKey],
+    );
+    if (preExisting) {
+      return {
+        messageId: preExisting.id,
+        streamSeq: Number(preExisting.stream_seq),
+        idempotent: true,
+      };
+    }
 
     // Fast read-only check to decide between "deny" and "open permission
     // request". The actual grant consumption happens inside the transaction
@@ -1573,6 +1678,7 @@ export class MessageLayer {
     streamId: string,
     options: { streamType?: StreamType; afterSeq?: number; limit?: number } = {},
   ): Promise<MessageRecord[]> {
+    await this.assertOrgActor(principal);
     const streamType: StreamType =
       options.streamType ?? (await this.inferStreamType(streamId));
     await this.assertStreamReadable(principal, streamId, streamType);
@@ -1630,6 +1736,7 @@ export class MessageLayer {
     streamId: string,
     options: { streamType?: StreamType; fromSeq?: number; limit?: number } = {},
   ): Promise<DomainEvent[]> {
+    await this.assertOrgActor(principal);
     const streamType = options.streamType ?? (await this.inferStreamType(streamId));
     await this.assertStreamReadable(principal, streamId, streamType);
     const fromSeq = options.fromSeq ?? 0;
@@ -1666,6 +1773,8 @@ export class MessageLayer {
     await this.assertOrgActor(principal);
     if (!Number.isFinite(lastSeenSeq) || lastSeenSeq < 0) throw new ValidationError("lastSeenSeq must be >= 0");
     if (!Number.isFinite(lastAckSeq) || lastAckSeq < 0) throw new ValidationError("lastAckSeq must be >= 0");
+    const streamType = await this.inferStreamType(streamId);
+    await this.assertStreamReadable(principal, streamId, streamType);
     const event = await this.db.tx(async (tx) => {
       await this.txQuery(
         tx,
@@ -1690,6 +1799,8 @@ export class MessageLayer {
     streamId: string,
   ): Promise<{ lastSeenSeq: number; lastAckSeq: number; updatedAt: string } | null> {
     await this.assertOrgActor(principal);
+    const streamType = await this.inferStreamType(streamId);
+    await this.assertStreamReadable(principal, streamId, streamType);
     const row = await this.queryOne<{ last_seen_seq: number; last_ack_seq: number; updated_at: string }>(
       "SELECT last_seen_seq,last_ack_seq,updated_at FROM cursors WHERE org_id=? AND actor_id=? AND stream_id=?",
       [principal.orgId, principal.actorId, streamId],
@@ -1739,11 +1850,20 @@ export class MessageLayer {
       throw new PermissionError("missing grant:create", { capability: "grant:create", resourceType: "org", resourceId: principal.orgId });
     }
     if (!actorId || !resourceType || !capability) throw new ValidationError("actorId, resourceType, capability required");
+    const grantee = await this.queryOne("SELECT 1 FROM actors WHERE id=? AND org_id=?", [actorId, principal.orgId]);
+    if (!grantee) {
+      throw new PermissionError("grantee actor is not in principal org");
+    }
     if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) {
       throw new ValidationError("maxUses must be a positive integer or null");
     }
-    if (expiresAt !== null && Number.isNaN(Date.parse(expiresAt))) {
-      throw new ValidationError("expiresAt must be an ISO-8601 timestamp or null");
+    let normalizedExpiresAt: string | null = null;
+    if (expiresAt !== null) {
+      const parsedMs = Date.parse(expiresAt);
+      if (Number.isNaN(parsedMs)) {
+        throw new ValidationError("expiresAt must be an ISO-8601 timestamp or null");
+      }
+      normalizedExpiresAt = new Date(parsedMs).toISOString();
     }
     const grantId = this.id();
     const event = await this.db.tx(async (tx) => {
@@ -1757,7 +1877,7 @@ export class MessageLayer {
           resourceType,
           resourceId,
           capability,
-          expiresAt,
+          normalizedExpiresAt,
           stableJson(constraints),
           maxUses,
           principal.actorId,
@@ -1774,7 +1894,7 @@ export class MessageLayer {
           resourceType,
           resourceId,
           capability,
-          expiresAt,
+          expiresAt: normalizedExpiresAt,
           maxUses,
           createdByActorId: principal.actorId,
         },
@@ -1937,6 +2057,14 @@ export class MessageLayer {
       const context = parseJsonRecord(req.request_context_json) as PermissionRequestContext;
       const commandId = typeof context.commandId === "string" ? context.commandId : null;
       const events = await this.db.tx(async (tx) => {
+        const updated = await this.txQuery<{ id: string }>(
+          tx,
+          "UPDATE permission_requests SET status=?,resolution_notes=?,resolver_actor_id=?,resolved_at=? WHERE id=? AND org_id=? AND status='open' RETURNING id",
+          [status, notes, principal.actorId, this.ts(), requestId, principal.orgId],
+        );
+        if (updated.length === 0) {
+          throw new ValidationError("request not open");
+        }
         if (commandId) {
           await this.txQuery(
             tx,
@@ -1944,11 +2072,6 @@ export class MessageLayer {
             [approve ? "active" : "disabled", commandId],
           );
         }
-        await this.txQuery(
-          tx,
-          "UPDATE permission_requests SET status=?,resolution_notes=?,resolver_actor_id=?,resolved_at=? WHERE id=?",
-          [status, notes, principal.actorId, this.ts(), requestId],
-        );
         const resolvedEvent = await this.emit(tx, {
           orgId: principal.orgId,
           eventType: "permission_request.resolved",
@@ -1983,41 +2106,86 @@ export class MessageLayer {
       return { status, grantId: null, commandId };
     }
 
-    let grantId: string | null = null;
-    if (approve) {
-      grantId = await this.createGrant(
-        principal,
-        req.actor_id,
-        req.resource_type,
-        req.resource_id,
-        req.action,
-        options.expiresAt ?? null,
-        {},
-        options.maxUses ?? null,
-      );
+    const maxUses = options.maxUses ?? null;
+    if (maxUses !== null && (!Number.isInteger(maxUses) || maxUses < 1)) {
+      throw new ValidationError("maxUses must be a positive integer or null");
     }
-    const event = await this.db.tx(async (tx) => {
-      await this.txQuery(
+    let normalizedExpiresAt: string | null = null;
+    if (options.expiresAt !== undefined && options.expiresAt !== null) {
+      const parsedMs = Date.parse(options.expiresAt);
+      if (Number.isNaN(parsedMs)) {
+        throw new ValidationError("expiresAt must be an ISO-8601 timestamp or null");
+      }
+      normalizedExpiresAt = new Date(parsedMs).toISOString();
+    }
+
+    const { grantId, events } = await this.db.tx(async (tx) => {
+      const newGrantId = approve ? this.id() : null;
+      const now = this.ts();
+      const updated = await this.txQuery<{ id: string }>(
         tx,
-        "UPDATE permission_requests SET status=?,resolution_notes=?,resolver_actor_id=?,grant_id=?,resolved_at=? WHERE id=?",
-        [status, notes, principal.actorId, grantId, this.ts(), requestId],
+        "UPDATE permission_requests SET status=?,resolution_notes=?,resolver_actor_id=?,grant_id=?,resolved_at=? WHERE id=? AND org_id=? AND status='open' RETURNING id",
+        [status, notes, principal.actorId, newGrantId, now, requestId, principal.orgId],
       );
-      return this.emit(tx, {
-        orgId: principal.orgId,
-        eventType: "permission_request.resolved",
-        payload: {
+      if (updated.length === 0) {
+        throw new ValidationError("request not open");
+      }
+      const txEvents: DomainEvent[] = [];
+      if (approve && newGrantId) {
+        await this.txQuery(
+          tx,
+          "INSERT INTO grants(id,org_id,actor_id,resource_type,resource_id,capability,expires_at,constraints_json,max_uses,uses_count,active,created_by_actor_id,created_at) VALUES (?,?,?,?,?,?,?,?,?,0,1,?,?)",
+          [
+            newGrantId,
+            principal.orgId,
+            req.actor_id,
+            req.resource_type,
+            req.resource_id,
+            req.action,
+            normalizedExpiresAt,
+            stableJson({}),
+            maxUses,
+            principal.actorId,
+            now,
+          ],
+        );
+        txEvents.push(
+          await this.emit(tx, {
+            orgId: principal.orgId,
+            eventType: "grant.created",
+            payload: {
+              orgId: principal.orgId,
+              grantId: newGrantId,
+              actorId: req.actor_id,
+              resourceType: req.resource_type,
+              resourceId: req.resource_id,
+              capability: req.action,
+              expiresAt: normalizedExpiresAt,
+              maxUses,
+              createdByActorId: principal.actorId,
+            },
+          }),
+        );
+      }
+      txEvents.push(
+        await this.emit(tx, {
           orgId: principal.orgId,
-          requestId,
-          status,
-          grantId,
-          commandId: null,
-          expiresAt: options.expiresAt ?? null,
-          maxUses: options.maxUses ?? null,
-          resolverActorId: principal.actorId,
-        },
-      });
+          eventType: "permission_request.resolved",
+          payload: {
+            orgId: principal.orgId,
+            requestId,
+            status,
+            grantId: newGrantId,
+            commandId: null,
+            expiresAt: normalizedExpiresAt,
+            maxUses,
+            resolverActorId: principal.actorId,
+          },
+        }),
+      );
+      return { grantId: newGrantId, events: txEvents };
     });
-    this.bus.publish(event);
+    for (const e of events) this.bus.publish(e);
     return { status, grantId, commandId: null };
   }
 
@@ -2026,6 +2194,7 @@ export class MessageLayer {
       `SELECT 1 FROM grants
        WHERE org_id=? AND actor_id=? AND capability=? AND active=1
          AND (expires_at IS NULL OR expires_at>?)
+         AND (max_uses IS NULL OR uses_count < max_uses)
        LIMIT 1`,
       [orgId, actorId, capability, this.ts()],
     );
@@ -2352,6 +2521,7 @@ export class MessageLayer {
     streamId: string,
     options: { streamType?: StreamType; includeDeleted?: boolean } = {},
   ): Promise<ArtifactRecord[]> {
+    await this.assertOrgActor(principal);
     const streamType = options.streamType ?? (await this.inferStreamType(streamId));
     await this.assertStreamReadable(principal, streamId, streamType);
     const includeDeleted = options.includeDeleted === true;
@@ -2529,9 +2699,7 @@ export class MessageLayer {
     }
     const channelId = input.channelId ?? null;
     if (channelId) {
-      const ch = await this.loadChannel(channelId);
-      if (!ch) throw new NotFoundError(`channel not found: ${channelId}`);
-      if (ch.orgId !== principal.orgId) throw new PermissionError("channel not in principal org");
+      await this.assertStreamReadable(principal, channelId, "channel");
     }
     const argsSchema = input.argsSchema ?? {};
 
@@ -2626,6 +2794,9 @@ export class MessageLayer {
     channelId?: string | null,
   ): Promise<RegisteredCommand[]> {
     await this.assertOrgActor(principal);
+    if (channelId) {
+      await this.assertStreamReadable(principal, channelId, "channel");
+    }
     const rows = await this.query<{
       id: string;
       org_id: string;
@@ -2757,6 +2928,10 @@ export class MessageLayer {
     let prev = "";
     for (let i = 0; i < rows.length; i += 1) {
       const row = rows[i];
+      const expectedPrev = prev === "" ? null : prev;
+      if (row.prevHash !== expectedPrev) {
+        return { valid: false, firstBadIndex: i, total: rows.length };
+      }
       const expected = createHash("sha256")
         .update(`${prev}|${row.eventType}|${stableJson(row.payload)}|${row.createdAt}`)
         .digest("hex");

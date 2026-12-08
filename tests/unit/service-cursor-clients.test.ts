@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "vitest";
 import { bootstrapOrg, createServiceHarness } from "../helpers/harness.js";
-import { ValidationError } from "../../src/types.js";
+import { NotFoundError, ValidationError } from "../../src/types.js";
 
 let harness: Awaited<ReturnType<typeof createServiceHarness>>;
 
@@ -31,9 +31,11 @@ describe("service.updateCursor / getCursor", () => {
     await expect(harness.service.updateCursor(admin, channelId, -1, 0)).rejects.toBeInstanceOf(ValidationError);
   });
 
-  test("returns null for unseen cursor", async () => {
+  test("returns null for unseen cursor on existing readable stream and NotFoundError for missing stream", async () => {
     const { admin } = await bootstrapOrg(harness.service);
-    expect(await harness.service.getCursor(admin, "no-stream")).toBeNull();
+    const channelId = await harness.service.createChannel(admin, "unseen", "public");
+    expect(await harness.service.getCursor(admin, channelId)).toBeNull();
+    await expect(harness.service.getCursor(admin, "no-stream")).rejects.toBeInstanceOf(NotFoundError);
   });
 });
 
