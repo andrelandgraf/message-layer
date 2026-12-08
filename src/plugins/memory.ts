@@ -28,6 +28,7 @@ export type { StreamType } from "../types.js";
 
 export const memoryPlugin = (_options?: Record<string, JsonValue>): ServerPlugin => {
   let unsubscribe: (() => void) | undefined = undefined;
+  let queue: Promise<void> = Promise.resolve();
 
   return {
     name: "memory",
@@ -35,21 +36,30 @@ export const memoryPlugin = (_options?: Record<string, JsonValue>): ServerPlugin
 
     async setup(ctx) {
       unsubscribe = ctx.bus.subscribe(async (event) => {
-        if (event.type === "message.appended") {
-          await ingestMessageAppended(ctx, event);
+        const handleEvent = async (): Promise<void> => {
+          if (event.type === "message.appended") {
+            await ingestMessageAppended(ctx, event);
 
-          return;
-        }
+            return;
+          }
 
-        if (event.type === "memory.promoted") {
-          await applyPromotion(ctx, event);
+          if (event.type === "memory.promoted") {
+            await applyPromotion(ctx, event);
 
-          return;
-        }
+            return;
+          }
 
-        if (event.type === "message.redacted") {
-          await applyMessageRedaction(ctx, event);
-        }
+          if (event.type === "message.redacted") {
+            await applyMessageRedaction(ctx, event);
+          }
+        };
+
+        const next = queue.then(handleEvent);
+
+        // Keep the chain advancing even if a previous handler rejected.
+        queue = next.catch(() => undefined);
+
+        await next;
       });
     },
 

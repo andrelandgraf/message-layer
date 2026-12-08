@@ -297,7 +297,6 @@ const finalizeDssCommit = async (
     readonly row: NonNullable<Awaited<ReturnType<typeof loadDssStream>>>;
     readonly principal: Principal;
     readonly idempotencyKey: string | undefined;
-    readonly autoRequestOnDeny: boolean | undefined;
   },
 ): Promise<Response> => {
   const { row, streamId, principal } = input;
@@ -320,19 +319,7 @@ const finalizeDssCommit = async (
     streamType: row.target_stream_type,
     parts: [{ type: "text", payload: { text: fullText } }],
     idempotencyKey: input.idempotencyKey ?? `dss-commit-${streamId}-${principal.actorId}`,
-    autoRequestOnDeny: input.autoRequestOnDeny,
   });
-
-  if (appendResult.denied === true) {
-    return c.json(
-      {
-        denied: true,
-        requestId: appendResult.requestId,
-        capability: appendResult.capability,
-      },
-      403,
-    );
-  }
 
   const now = new Date().toISOString();
 
@@ -379,7 +366,6 @@ const handleCommit = async (c: HttpRouteContext, deps: DssRouteDeps): Promise<Re
       row,
       principal,
       idempotencyKey: body.idempotencyKey,
-      autoRequestOnDeny: body.autoRequestOnDeny,
     });
   });
 

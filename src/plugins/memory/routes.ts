@@ -21,22 +21,6 @@ import {
   visibleStreamIdsFor,
 } from "./store.js";
 
-const toErrorResponse = (c: HttpRouteContext, error: Error): Response => {
-  if (error instanceof PermissionError) {
-    return c.json({ error: error.message, code: "PERMISSION_DENIED" }, 403);
-  }
-
-  if (error instanceof NotFoundError) {
-    return c.json({ error: error.message, code: "NOT_FOUND" }, 404);
-  }
-
-  if (error instanceof ValidationError) {
-    return c.json({ error: error.message, code: "VALIDATION" }, 400);
-  }
-
-  return c.json({ error: error.message, code: "ERROR" }, 500);
-};
-
 const withMemoryErrorHandling = async (
   c: HttpRouteContext,
   fn: () => Promise<Response>,
@@ -44,9 +28,19 @@ const withMemoryErrorHandling = async (
   try {
     return await fn();
   } catch (error) {
-    return error instanceof Error
-      ? toErrorResponse(c, error)
-      : c.json({ error: String(error), code: "ERROR" }, 500);
+    if (error instanceof PermissionError) {
+      return c.json({ error: error.message, code: "PERMISSION_DENIED" }, 403);
+    }
+
+    if (error instanceof NotFoundError) {
+      return c.json({ error: error.message, code: "NOT_FOUND" }, 404);
+    }
+
+    if (error instanceof ValidationError) {
+      return c.json({ error: error.message, code: "VALIDATION" }, 400);
+    }
+
+    return c.json({ error: "internal error", code: "INTERNAL_ERROR" }, 500);
   }
 };
 
@@ -218,7 +212,7 @@ const handlePromoteMemory = async (
         : Schema.decodeResult(Schema.fromJsonString(PromoteBodySchema))(bodyText);
 
     if (Result.isFailure(decoded)) {
-      return c.json({ error: formatSchemaError(decoded.failure), code: "VALIDATION" }, 400);
+      throw new ValidationError(formatSchemaError(decoded.failure));
     }
 
     await ctx.service.recordMemoryPromotion(principal, {

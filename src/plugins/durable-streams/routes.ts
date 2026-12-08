@@ -273,7 +273,6 @@ const finalizeStreamCommit = async (
     readonly row: NonNullable<Awaited<ReturnType<typeof loadDurableStream>>>;
     readonly principal: Principal;
     readonly idempotencyKey: string | undefined;
-    readonly autoRequestOnDeny: boolean | undefined;
   },
 ): Promise<Response> => {
   const { row, streamId, principal } = input;
@@ -291,18 +290,16 @@ const finalizeStreamCommit = async (
     parts: [{ type: "text", payload: { text } }],
     idempotencyKey:
       input.idempotencyKey ?? `durable-stream-commit-${streamId}-${principal.actorId}`,
-    autoRequestOnDeny: input.autoRequestOnDeny,
   });
 
-  if (append.denied === true) {
-    return c.json(
-      { denied: true, requestId: append.requestId, capability: append.capability },
-      403,
-    );
+  const latest = await loadDurableStream(deps.ctx.db, streamId);
+
+  if (latest === null) {
+    return c.json({ error: "stream not found", code: "NOT_FOUND" }, 404);
   }
 
   const now = new Date().toISOString();
-  const backupKey = row.backup_key ?? (await backupDurableStream(row, deps.ctx));
+  const backupKey = latest.backup_key ?? (await backupDurableStream(latest, deps.ctx));
 
   await deps.ctx.db.query(
     "UPDATE durable_streams SET status='committed', committed_message_id=?, backup_key=?, updated_at=?, closed_at=? WHERE id=?",
@@ -346,7 +343,6 @@ const handleCommit = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respo
       row,
       principal,
       idempotencyKey: body.idempotencyKey,
-      autoRequestOnDeny: body.autoRequestOnDeny,
     });
   });
 

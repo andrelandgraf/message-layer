@@ -27,7 +27,6 @@ export const CommitBodySchema = Schema.Struct({
   idempotencyKey: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
   ),
-  autoRequestOnDeny: Schema.optional(Schema.Boolean),
 });
 
 export const StreamStatusSchema = Schema.Literals(["open", "closed", "committed"]);
@@ -152,9 +151,15 @@ export const withDurablePrincipal = async (
 
     return await fn(principal);
   } catch (error) {
-    return error instanceof Error
-      ? durableStreamErrorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
+    if (error instanceof PermissionError) {
+      return Response.json({ error: error.message, code: "PERMISSION_DENIED" }, { status: 403 });
+    }
+
+    if (error instanceof ValidationError) {
+      return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
+    }
+
+    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
   }
 };
 

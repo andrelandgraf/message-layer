@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { SqlDecodeError } from "../../src/db.js";
+import { SqlDecodeError, createPgliteDatabase } from "../../src/db.js";
 import { durableStreamsPlugin } from "../../src/plugins/durable-streams.js";
 import { durableStreamsStoragePlugin } from "../../src/plugins/durable-streams-storage.js";
 import {
@@ -326,14 +326,12 @@ describe("Wave 4C-1: durable-streams & durable-streams-storage 100% coverage", (
         .status,
     ).toBe(200);
 
-    // Plain lacks message:append -> commit with autoRequestOnDeny returns 403 { denied: true, requestId }
+    // Plain lacks message:append -> commit returns 403
     const deniedCommit = await fetch(`${base}/${linkedId}/commit`, {
       method: "POST",
       headers: { "x-principal": JSON.stringify(plain) },
-      body: JSON.stringify({ autoRequestOnDeny: true }),
     });
     expect(deniedCommit.status).toBe(403);
-    expect(((await deniedCommit.json()) as { denied?: boolean }).denied).toBe(true);
 
     // Live read when stream is deleted during wait exercises `latest ?? row` fallback
     const ephemeralRes = await fetch(base, {
@@ -444,21 +442,50 @@ describe("Wave 4C-1: durable-streams & durable-streams-storage 100% coverage", (
       }),
     ).rejects.toThrow("stream is closed");
 
-    // Non-Error throw in withDurablePrincipal -> 500
-    const origQuery = srv.db.query.bind(srv.db);
-    let throwNonErr = true;
-    srv.db.query = async (sql, params) => {
-      if (throwNonErr && sql.includes("FROM durable_streams")) {
-        throwNonErr = false;
-        throw "raw-ds-db-err";
+    // Concurrent deletion during commit reloads stream and returns 404 instead of writing a stale backup
+    const vanishRes = await fetch(base, {
+      method: "POST",
+      headers: { "x-principal": JSON.stringify(owner) },
+      body: JSON.stringify({ targetStreamId: pubCh, targetStreamType: "channel" }),
+    });
+    const vanishId = ((await vanishRes.json()) as { durableStreamId: string }).durableStreamId;
+    const unsubVanish = srv.bus.subscribe(async (ev) => {
+      if (ev.type === "message.appended") {
+        await srv.db.query("DELETE FROM durable_streams WHERE id=?", [vanishId]);
       }
-      return origQuery(sql, params);
-    };
+    });
     expect(
-      (await fetch(`${base}/${unlinkedId}/head`, { headers: { "x-principal": JSON.stringify(owner) } }))
-        .status,
+      (
+        await fetch(`${base}/${vanishId}/commit`, {
+          method: "POST",
+          headers: { "x-principal": JSON.stringify(owner) },
+        })
+      ).status,
+    ).toBe(404);
+    unsubVanish();
+
+    // Closed database triggers 500 with sanitized message
+    const closedDb = await createPgliteDatabase();
+    const closedSrv = await startServer({
+      port: 0,
+      db: closedDb,
+      config: {
+        port: 0,
+        storage: { adapter: "pglite", path: "memory://" },
+        artifacts: { kind: "memory" },
+        plugins: ["durable-streams"],
+      },
+      logger: () => undefined,
+    });
+    cleanups.push(() => closedSrv.close());
+    await closedDb.close?.();
+    expect(
+      (
+        await fetch(`${closedSrv.address}/v1/durable-streams/any/head`, {
+          headers: { "x-principal": JSON.stringify(owner) },
+        })
+      ).status,
     ).toBe(500);
-    srv.db.query = origQuery;
   });
 
   it("covers durable-streams-storage plugin routes, store, access control, live wait, tail, close, and commit", async () => {
@@ -670,10 +697,8 @@ describe("Wave 4C-1: durable-streams & durable-streams-storage 100% coverage", (
     const dssDeniedCommit = await fetch(`${base}/${linkedId}/commit`, {
       method: "POST",
       headers: { "x-principal": JSON.stringify(plain) },
-      body: JSON.stringify({ autoRequestOnDeny: true }),
     });
     expect(dssDeniedCommit.status).toBe(403);
-    expect(((await dssDeniedCommit.json()) as { denied?: boolean }).denied).toBe(true);
 
     // Live read when DSS stream is deleted during wait exercises `latest ?? row` fallback
     const dssEphRes = await fetch(base, {

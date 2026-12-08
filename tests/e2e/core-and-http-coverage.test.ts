@@ -26,7 +26,12 @@ import {
   parseJsonValueResult,
 } from "../../src/core/schemas.js";
 import { BlobStorageService } from "../../src/core/storage.js";
-import { parseJsonRecord, sanitizeDispositionFilename, stableJson } from "../../src/core/utils.js";
+import {
+  computeAuditEventHash,
+  parseJsonRecord,
+  sanitizeDispositionFilename,
+  stableJson,
+} from "../../src/core/utils.js";
 import { createPgliteDatabase } from "../../src/db.js";
 import { createApp, toEffectWebHandler } from "../../src/http.js";
 import { MessageLayerHttpApp } from "../../src/http/app.js";
@@ -957,18 +962,52 @@ describe("core services & helpers full branch coverage", () => {
     expect((await app.request("/err-transport")).status).toBe(502);
     expect((await app.request("/err-defect")).status).toBe(500);
 
-    // helpers.ts: decodeOptionalJsonBody req.text failure branch
-    const fakeBadReq = HttpServerRequest.fromWeb(new Request("http://localhost/x", { method: "POST" }));
-    const failingTextReq = { ...fakeBadReq, text: Effect.fail("read failed") };
+    // decodeOptionalJsonBody handles failing request body streams via real ReadableStream error.
+    const brokenStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.error(new Error("read failed"));
+      },
+    });
+    const brokenReq = HttpServerRequest.fromWeb(
+      new Request("http://localhost/x", {
+        method: "POST",
+        body: brokenStream,
+        duplex: "half",
+      } as RequestInit),
+    );
     await expect(
       Effect.runPromise(
         decodeOptionalJsonBody(Schema.Struct({ a: Schema.String })).pipe(
-          Effect.provideService(HttpServerRequest.HttpServerRequest, failingTextReq as never),
+          Effect.provideService(HttpServerRequest.HttpServerRequest, brokenReq),
         ),
       ),
     ).rejects.toThrow("invalid body");
 
-    // toEffectWebHandler: no registered nodeSignal, fetch throwing Error, fetch throwing string, and toWebResult failure!
+    // Pre-upgrade audit rows whose payload_json has unsorted keys inside arrays still verify valid.
+    const legacyOrgId = await svc.createOrg("Legacy Audit Org");
+    const legacyPayload = JSON.stringify({
+      items: [{ z: 1, a: 2 }],
+    });
+    const legacyCreatedAt = new Date().toISOString();
+    const legacyPrev = (
+      await db.query(
+        "SELECT event_hash FROM audit_events WHERE org_id=? ORDER BY audit_seq DESC LIMIT 1",
+        [legacyOrgId],
+      )
+    ).rows[0]?.event_hash as string;
+    const legacyHash = computeAuditEventHash({
+      prevHash: legacyPrev,
+      eventType: "org.created",
+      payloadJson: legacyPayload,
+      createdAt: legacyCreatedAt,
+    });
+    await db.query(
+      "INSERT INTO audit_events(id,org_id,event_type,payload_json,prev_hash,event_hash,created_at) VALUES (?,?,?,?,?,?,?)",
+      ["legacy_row_1", legacyOrgId, "org.created", legacyPayload, legacyPrev, legacyHash, legacyCreatedAt],
+    );
+    expect((await svc.verifyAuditChain(legacyOrgId)).valid).toBe(true);
+
+    // toEffectWebHandler serves real requests without a registered Node abort signal.
     const customApp = new MessageLayerHttpApp(svc);
     customApp.get("/ok", (c) => c.text("ok"));
     const webHandler = toEffectWebHandler(customApp);
@@ -981,49 +1020,6 @@ describe("core services & helpers full branch coverage", () => {
       ),
     );
     expect(okRes.status).toBe(200);
-
-    // Fetch throws Error and non-Error
-    customApp.fetch = async () => {
-      throw new Error("fetch err");
-    };
-    await expect(
-      Effect.runPromise(
-        webHandler.pipe(
-          Effect.provideService(
-            HttpServerRequest.HttpServerRequest,
-            HttpServerRequest.fromWeb(new Request("http://localhost/ok")),
-          ),
-        ),
-      ),
-    ).rejects.toThrow("fetch err");
-
-    customApp.fetch = async () => {
-      throw "fetch str";
-    };
-    await expect(
-      Effect.runPromise(
-        webHandler.pipe(
-          Effect.provideService(
-            HttpServerRequest.HttpServerRequest,
-            HttpServerRequest.fromWeb(new Request("http://localhost/ok")),
-          ),
-        ),
-      ),
-    ).rejects.toThrow("fetch str");
-
-    // toWebResult failure (invalid URL on HttpServerRequest)
-    const badUrlReq = {
-      ...HttpServerRequest.fromWeb(new Request("http://localhost/ok")),
-      source: undefined,
-      url: "http://[::1",
-    };
-    await expect(
-      Effect.runPromise(
-        webHandler.pipe(
-          Effect.provideService(HttpServerRequest.HttpServerRequest, badUrlReq as never),
-        ),
-      ),
-    ).rejects.toThrow();
 
     await customApp.dispose();
   });

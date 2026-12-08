@@ -1,5 +1,6 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
+import { Result } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { telegramBridgePlugin } from "../../src/plugins/telegram-bridge.js";
 import {
@@ -8,6 +9,7 @@ import {
   deriveEncryptionKey,
   encryptToken,
   extractTelegramResult,
+  runTelegramStep,
   secureEquals,
   telegramCall,
 } from "../../src/plugins/telegram-bridge/crypto-api.js";
@@ -415,21 +417,38 @@ describe("Wave 4C-2: telegram-bridge 100% coverage", () => {
       ((await (await postWh(setup3Id, sec3, JSON.stringify({ update_id: 20, message: { message_id: 20, text: "conflict", chat: { id: 100, type: "private" } } }))).json()) as { reason: string }).reason,
     ).toBe("chat-already-bound");
 
-    // Internal error during processInboundUpdate (Error & non-Error)
-    const origAppend = srv.service.appendMessage.bind(srv.service);
-    srv.service.appendMessage = async () => {
-      throw new Error("boom-inbound");
-    };
+    // Direct pure unit check for runTelegramStep with Error and non-Error rejections
+    const errStep = await runTelegramStep(async () => {
+      throw new Error("step-error");
+    });
+    expect(Result.isFailure(errStep) && errStep.failure).toBe("step-error");
+    const rawStep = await runTelegramStep(async () => {
+      throw "raw-step-error";
+    });
+    expect(Result.isFailure(rawStep) && rawStep.failure).toBe("raw-step-error");
+
+    // Real internal error during processInboundUpdate when setup points to a channel in another org
+    const otherOrgCh = await srv.service.createChannel(
+      { actorId: outsiderId, orgId: otherOrgId, scopes: ["channel:create"], provider: "test" },
+      "other-org-tg-ch",
+      "public",
+    );
+    await srv.db.query("UPDATE telegram_bridge_setups SET channel_id=? WHERE id=?", [
+      otherOrgCh,
+      setup2Id,
+    ]);
     expect(
-      ((await (await postWh(setup1Id, sec1, JSON.stringify({ update_id: 7, message: { message_id: 7, text: "err1", chat: { id: 100, type: "private" } } }))).json()) as { error: string }).error,
+      (
+        (await (
+          await postWh(
+            setup2Id,
+            sec2,
+            JSON.stringify({ update_id: 77, message: { message_id: 77, text: "err1", chat: { id: 200, type: "private" } } }),
+          )
+        ).json()) as { error: string }
+      ).error,
     ).toBe("internal-error");
-    srv.service.appendMessage = async () => {
-      throw "non-err-inbound";
-    };
-    expect(
-      ((await (await postWh(setup1Id, sec1, JSON.stringify({ update_id: 8, message: { message_id: 8, text: "err2", chat: { id: 100, type: "private" } } }))).json()) as { error: string }).error,
-    ).toBe("internal-error");
-    srv.service.appendMessage = origAppend;
+    await srv.db.query("UPDATE telegram_bridge_setups SET channel_id=? WHERE id=?", [pubCh, setup2Id]);
 
     // Outbound delivery: non-message event, missing payload fields, no setups, missing signing key, successful send, duplicate send skip, sendMessage failure, non-Error failure, permission denied & unexpected error in assertCanReadStream
     const fakeCtx = { service: srv.service, db: srv.db, env: {}, logger: () => undefined } as never;

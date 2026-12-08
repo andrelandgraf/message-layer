@@ -361,9 +361,7 @@ export const attachWebSocketServer = (
       httpServer.off("upgrade", onUpgrade);
 
       for (const client of wss.clients) {
-        if (client.readyState === client.OPEN || client.readyState === client.CONNECTING) {
-          client.close(1000, "server closing");
-        }
+        client.close(1000, "server closing");
       }
 
       const { promise, resolve } = Promise.withResolvers<undefined>();

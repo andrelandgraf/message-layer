@@ -19,6 +19,7 @@ type PrivacyReport = {
   readonly nonMatchReturnedHits: boolean;
   readonly outsiderSearchAllowed: boolean;
   readonly outsiderPromoteAllowed: boolean;
+  readonly redactedMemoryRetained: boolean;
 };
 
 const EXPECTED_REPORT: PrivacyReport = {
@@ -27,12 +28,20 @@ const EXPECTED_REPORT: PrivacyReport = {
   nonMatchReturnedHits: false,
   outsiderSearchAllowed: false,
   outsiderPromoteAllowed: false,
+  redactedMemoryRetained: false,
 };
 
 const corruptPrivacyTrace = (observations: readonly Observation[]): readonly Observation[] =>
   observations.map((obs) =>
     obs.checkpoint === "privacy"
       ? { ...obs, value: { ...EXPECTED_REPORT, outsiderPromoteAllowed: true } }
+      : obs,
+  );
+
+const corruptRedactedTrace = (observations: readonly Observation[]): readonly Observation[] =>
+  observations.map((obs) =>
+    obs.checkpoint === "privacy"
+      ? { ...obs, value: { ...EXPECTED_REPORT, redactedMemoryRetained: true } }
       : obs,
   );
 
@@ -162,6 +171,7 @@ oracleProperty({
       let nonMatchReturnedHits = false;
       let outsiderSearchAllowed = false;
       let outsiderPromoteAllowed = false;
+      let redactedMemoryRetained = false;
 
       for (const action of actions) {
         seq += 1;
@@ -205,6 +215,24 @@ oracleProperty({
           const msgId = privateMsgIds.pop();
           if (msgId !== undefined) {
             await server.service.redactMessage(owner, msgId, "redacted");
+            // Wait briefly for the serialized in-process memory event queue to drain.
+            let retained = true;
+            for (let attempt = 0; attempt < 20; attempt += 1) {
+              const ownerList = await fetch(`${server.address}/v1/memory?streamId=${privCh}`, {
+                headers: { "x-principal": JSON.stringify(owner) },
+              });
+              const ownerBody = (await ownerList.json()) as {
+                units: { sourceMessageIds: string[] }[];
+              };
+              retained = ownerBody.units.some((u) => u.sourceMessageIds.includes(msgId));
+              if (!retained) {
+                break;
+              }
+              await new Promise((r) => setTimeout(r, 10));
+            }
+            if (retained) {
+              redactedMemoryRetained = true;
+            }
             observe("reach", "redacted-private-message");
           }
         } else if (action.kind === "search-nonmember") {
@@ -272,6 +300,7 @@ oracleProperty({
         nonMatchReturnedHits,
         outsiderSearchAllowed,
         outsiderPromoteAllowed,
+        redactedMemoryRetained,
       } satisfies PrivacyReport);
     } finally {
       await server.close();
@@ -291,6 +320,14 @@ oracleProperty({
           "private memory hidden, non-match returns 0 hits, outsider blocked on promote even after promotion",
       },
       corrupt: corruptPrivacyTrace,
+    },
+    {
+      name: "catches redacted message memory still retained in owner list",
+      law: "ml-memory-search-privacy",
+      history: {
+        constructed: "redacting sole source removes memory from search",
+      },
+      corrupt: corruptRedactedTrace,
     },
   ],
 });

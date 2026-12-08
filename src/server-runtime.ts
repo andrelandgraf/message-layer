@@ -108,9 +108,13 @@ const createHttpServer = (nodeHandler: RequestListener): HttpServer =>
       }
     };
 
-    res.once("close", abortOnDisconnect);
+    const unregisterAbortSignal = registerNodeRequestAbortSignal(req, controller.signal);
+
+    res.once("close", () => {
+      unregisterAbortSignal();
+      abortOnDisconnect();
+    });
     req.once("aborted", abortOnDisconnect);
-    registerNodeRequestAbortSignal(req, controller.signal);
     nodeHandler(req, res);
   });
 

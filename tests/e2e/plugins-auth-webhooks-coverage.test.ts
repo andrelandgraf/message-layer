@@ -486,6 +486,12 @@ describe("Wave 4A: api-key-auth, principal-token-auth, websocket, webhook-ssrf-g
         res.end();
         return;
       }
+      if (req.url === "/redir") {
+        res.statusCode = 307;
+        res.setHeader("location", "/after-redir");
+        res.end();
+        return;
+      }
       const chunks: Buffer[] = [];
       req.on("data", (c: Buffer) => chunks.push(c));
       req.on("end", () => {
@@ -815,27 +821,36 @@ describe("Wave 4A: api-key-auth, principal-token-auth, websocket, webhook-ssrf-g
     );
     expect(received.some((r) => r.path === "/nosecret" && r.sig === undefined)).toBe(true);
 
-    // Trigger non-Error thrown by assertCanReadStream, non-Error thrown by fetch, and regular Error thrown by fetch
-    const failingServiceCtx = {
-      ...fakeCtx,
-      service: {
-        ...srv.service,
-        assertCanReadStream: async () => {
-          throw "non-error-perm";
-        },
-      },
-    };
+    // Non-PermissionError from assertCanReadStream (missing stream) records access check failure without leaking internals
     await deliverWebhookEvent(
       {
         orgId,
-        streamId: ch2,
+        streamId: "nonexistent-stream-id",
         streamSeq: 2,
         type: "message.appended",
         payload: {},
         createdAt: new Date().toISOString(),
       },
-      failingServiceCtx as never,
+      fakeCtx,
       { timeoutMs: 500, endpointCheckOptions: { allowPrivateNetworks: true } },
+    );
+
+    // Redirect on private-network webhook follows 307 to the final destination
+    await srv.db.query(
+      `INSERT INTO webhook_subscriptions(id,org_id,actor_id,endpoint,event_types_json,stream_id,secret,enabled,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [
+        "sub_redirect",
+        orgId,
+        adminId,
+        `http://127.0.0.1:${rxPort}/redir`,
+        JSON.stringify(["org.created"]),
+        null,
+        null,
+        1,
+        new Date().toISOString(),
+        new Date().toISOString(),
+      ],
     );
 
     // Deliver org-level event (streamId: null) with allowPrivateNetworks=false hitting BlockedEndpointError AND generic Error
@@ -866,6 +881,43 @@ describe("Wave 4A: api-key-auth, principal-token-auth, websocket, webhook-ssrf-g
       },
       fakeCtx,
       { timeoutMs: 300, endpointCheckOptions: { allowPrivateNetworks: true } },
+    );
+    expect(received.some((r) => r.path === "/after-redir")).toBe(true);
+
+    // Public-network pinned dispatch path via executeWebhookHttpCall
+    await srv.db.query(
+      `INSERT INTO webhook_subscriptions(id,org_id,actor_id,endpoint,event_types_json,stream_id,secret,enabled,created_at,updated_at)
+       VALUES (?,?,?,?,?,?,?,?,?,?)`,
+      [
+        "sub_public_pinned",
+        orgId,
+        adminId,
+        "http://public-hook.test:1/fail",
+        JSON.stringify(["org.created"]),
+        null,
+        null,
+        1,
+        new Date().toISOString(),
+        new Date().toISOString(),
+      ],
+    );
+    await deliverWebhookEvent(
+      {
+        orgId,
+        streamId: null,
+        streamSeq: null,
+        type: "org.created",
+        payload: {},
+        createdAt: new Date().toISOString(),
+      },
+      fakeCtx,
+      {
+        timeoutMs: 80,
+        endpointCheckOptions: {
+          allowPrivateNetworks: false,
+          lookup: async () => [{ address: "93.184.216.34", family: 4 }],
+        },
+      },
     );
 
     // Deliver with secret present (HMAC signature header) AND empty string secret (unsigned)

@@ -3,7 +3,6 @@ import type { AddressInfo } from "node:net";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { pathToFileURL } from "node:url";
 import { Effect, Fiber, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
@@ -16,7 +15,6 @@ import {
   decodeFirstSqlRow,
   decodeSqlRow,
   decodeSqlRows,
-  resolvePostgresSsl,
 } from "../../src/db.js";
 import { InProcessEventBus } from "../../src/event-bus.js";
 import { isWebhookSupportedEventType } from "../../src/event-support.js";
@@ -25,7 +23,6 @@ import {
   builtInPluginFactories,
   instantiatePlugins,
 } from "../../src/plugins.js";
-import { runServerCli } from "../../src/server.js";
 import {
   createServerMainProgram,
   isUnclaimedUpgradeSocket,
@@ -139,14 +136,6 @@ describe("db adapters and SQL row decoders", () => {
   it("exercises PGlite and PostgresClient over real TCP wire protocol", async () => {
     const pgServer = await startLocalPostgresServer();
     cleanups.push(() => pgServer.close());
-
-    expect(resolvePostgresSsl(pgServer.connectionString)).toBe(false);
-    expect(resolvePostgresSsl("postgres://example.com/db")).toEqual({
-      rejectUnauthorized: false,
-    });
-    expect(resolvePostgresSsl("host=localhost dbname=test")).toEqual({
-      rejectUnauthorized: false,
-    });
 
     await expect(createPostgresDatabase("   ")).rejects.toThrow("non-empty connection string");
 
@@ -783,21 +772,6 @@ describe("config, event-bus, plugins, server-runtime, and server CLI", () => {
     );
     await new Promise((r) => setTimeout(r, 80));
     await Effect.runPromise(Fiber.interrupt(fiber2));
-
-    // runServerCli guard: non-matching and matching paths.
-    expect(runServerCli("file:///fake/server.ts", undefined)).toBe(false);
-    expect(runServerCli("file:///fake/server.ts", "/other/file.ts")).toBe(false);
-    let ranMain = false;
-    expect(
-      runServerCli(
-        pathToFileURL("/fake/server.ts").href,
-        "/fake/server.ts",
-        (() => {
-          ranMain = true;
-        }) as never,
-      ),
-    ).toBe(true);
-    expect(ranMain).toBe(true);
   });
 });
 

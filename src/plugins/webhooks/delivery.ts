@@ -6,6 +6,7 @@ import type { LookupFunction } from "node:net";
 import { Predicate, Result } from "effect";
 import { isWebhookSupportedEventType } from "../../event-support.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
+import { PermissionError } from "../../types.js";
 import type { DomainEvent } from "../../types.js";
 import { decodeSqlRows } from "../sql-decode.js";
 import {
@@ -194,6 +195,53 @@ type WebhookDispatchParams = {
   readonly endpointCheckOptions: WebhookEndpointCheckOptions;
 };
 
+const sendUnpinnedWebhookRequest = async (
+  url: URL,
+  headers: Readonly<Record<string, string>>,
+  body: string,
+  timeoutMs: number,
+): Promise<Result.Result<WebhookHttpResult, Error>> => {
+  try {
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      body,
+      redirect: "follow",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+
+    return Result.succeed({
+      statusCode: res.status,
+      body: await res.text(),
+      ok: res.ok,
+    });
+  } catch (error) {
+    return Result.fail(new Error(String(error), { cause: error }));
+  }
+};
+
+const dispatchWebhookRequest = async (
+  params: WebhookDispatchParams,
+  resolved: ResolvedWebhookEndpoint,
+): Promise<Result.Result<WebhookHttpResult, Error>> => {
+  if (params.endpointCheckOptions.allowPrivateNetworks === true) {
+    return sendUnpinnedWebhookRequest(
+      resolved.url,
+      params.headers,
+      params.body,
+      params.timeoutMs,
+    );
+  }
+
+  return sendWebhookHttpRequest({
+    url: resolved.url,
+    headers: params.headers,
+    body: params.body,
+    timeoutMs: params.timeoutMs,
+    lookup: buildPinnedLookup(resolved),
+  });
+};
+
 const executeWebhookHttpCall = async (params: WebhookDispatchParams): Promise<DeliveryOutcome> => {
   const resolved = await resolveSafeWebhookEndpointResult(
     params.sub.endpoint,
@@ -209,18 +257,7 @@ const executeWebhookHttpCall = async (params: WebhookDispatchParams): Promise<De
     };
   }
 
-  const lookup =
-    params.endpointCheckOptions.allowPrivateNetworks === true
-      ? undefined
-      : buildPinnedLookup(resolved.success);
-
-  const response = await sendWebhookHttpRequest({
-    url: resolved.success.url,
-    headers: params.headers,
-    body: params.body,
-    timeoutMs: params.timeoutMs,
-    lookup,
-  });
+  const response = await dispatchWebhookRequest(params, resolved.success);
 
   if (Result.isFailure(response)) {
     return {
@@ -253,20 +290,27 @@ const deliverToSubscription = async (
   const deliveryId = randomUUID().replaceAll("-", "");
   const createdAt = new Date().toISOString();
 
-  if (event.streamId !== null && event.streamId.length > 0) {
+  const { streamId } = event;
+
+  if (streamId !== null && streamId.length > 0) {
     try {
       await ctx.service.assertCanReadStream(
         { actorId: sub.actor_id, orgId: sub.org_id, scopes: [], provider: "webhook" },
-        event.streamId,
+        streamId,
       );
     } catch (error) {
-      const errorMessage = `PERMISSION_DENIED: ${error instanceof Error ? error.message : String(error)}`;
+      const reason = error instanceof PermissionError ? error.message : "access check failed";
 
       await recordDelivery(ctx, {
         deliveryId,
         sub,
         event,
-        outcome: { statusCode: null, success: false, responseBody: null, errorMessage },
+        outcome: {
+          statusCode: null,
+          success: false,
+          responseBody: null,
+          errorMessage: `PERMISSION_DENIED: ${reason}`,
+        },
         createdAt,
       });
 

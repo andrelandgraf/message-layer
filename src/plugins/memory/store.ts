@@ -85,18 +85,13 @@ export const listPromotedMemoryRows = async (
   return rows.map((row) => mapRow(row, sources.get(row.id) ?? []));
 };
 
-export const loadSourceMessageIdsForOne = async (
+export const loadMemorySourceIds = async (
   ctx: PluginRuntimeContext,
   memoryId: string,
 ): Promise<string[]> => {
-  const res = await ctx.service.db.query(
-    "SELECT memory_id, message_id FROM memory_source_messages WHERE memory_id=? ORDER BY created_at ASC",
-    [memoryId],
-  );
+  const sources = await loadSourceMessageIds(ctx, [memoryId]);
 
-  return decodeSqlRows(SourceMessageRowSchema, res.rows, "memory_source_messages").map(
-    (row) => row.message_id,
-  );
+  return sources.get(memoryId) ?? [];
 };
 
 export const loadMemoryById = async (
@@ -115,7 +110,7 @@ export const loadMemoryById = async (
     return null;
   }
 
-  return mapRow(row, await loadSourceMessageIdsForOne(ctx, memoryId));
+  return mapRow(row, await loadMemorySourceIds(ctx, memoryId));
 };
 
 export const resolveSourceStream = async (
@@ -143,7 +138,11 @@ export const hydrateTextParts = async (
   messageId: string,
 ): Promise<string[]> => {
   const res = await ctx.service.db.query(
-    "SELECT part_type, payload_json FROM message_parts WHERE message_id=? ORDER BY part_index ASC",
+    `SELECT mp.part_type, mp.payload_json
+       FROM message_parts mp
+       JOIN messages m ON m.id = mp.message_id
+      WHERE mp.message_id=? AND m.redacted_at IS NULL
+      ORDER BY mp.part_index ASC`,
     [messageId],
   );
 

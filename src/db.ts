@@ -107,20 +107,6 @@ const runInTx = async <T>(
   }
 };
 
-export const resolvePostgresSsl = (
-  connectionString: string,
-): false | { readonly rejectUnauthorized: false } => {
-  try {
-    if (new URL(connectionString).searchParams.get("sslmode") === "disable") {
-      return false;
-    }
-  } catch {
-    // Non-URL libpq connection strings keep the default TLS configuration.
-  }
-
-  return { rejectUnauthorized: false };
-};
-
 class PgliteClient implements SqlDatabase {
   public readonly adapter: SqlAdapter = "pglite";
 
@@ -247,8 +233,8 @@ export const createPostgresDatabase = async (connectionString: string): Promise<
 
   const pool = new Pool({
     connectionString,
-    // Neon pooler requires TLS. Local Postgres without TLS passes `?sslmode=disable`.
-    ssl: resolvePostgresSsl(connectionString),
+    // Neon pooler requires TLS; connection strings with `?sslmode=disable` override this in pg.
+    ssl: { rejectUnauthorized: false },
   });
 
   await pool.query(CORE_SCHEMA_SQL);

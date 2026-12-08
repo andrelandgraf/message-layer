@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
+import { createPgliteDatabase } from "../../src/db.js";
 import { applyMessageRedaction, applyPromotion, ingestMessageAppended } from "../../src/plugins/memory/indexer.js";
 import {
   chunkIntoCandidates,
@@ -229,18 +230,8 @@ describe("Wave 4B: memory & search full branch coverage", () => {
     expect(await visibleStreamIdsFor(fakeCtx, nonMember, privCh)).toEqual([]);
     expect(await visibleStreamIdsFor(fakeCtx, emptyActor, null)).toEqual([]);
     await expect(
-      visibleStreamIdsFor(
-        {
-          service: {
-            assertCanReadStream: async () => {
-              throw new Error("boom-db");
-            },
-          },
-        } as never,
-        admin,
-        privCh,
-      ),
-    ).rejects.toThrow("boom-db");
+      visibleStreamIdsFor(fakeCtx, admin, "nonexistent-stream-id"),
+    ).rejects.toThrow();
 
     // Memory unit with no source_messages rows exercises `sources.get(id) ?? []` fallback
     await srv.db.query(
@@ -530,10 +521,20 @@ describe("Wave 4B: memory & search full branch coverage", () => {
       ).status,
     ).toBe(200);
 
-    // Error mapping branches in memory routes: NotFoundError (404), ValidationError (400), generic Error (500), non-Error (500), updated ?? unit fallback
-    let errorMode: "notfound" | "validation" | "generic" | "nonerror" | "updated-null" = "notfound";
+    // Memory error paths against real infrastructure: 404 on unknown stream, 400 on invalid promote body,
+    // concurrent deletion during promote via real event bus, and 500 with sanitized error when DB is closed.
+    expect(
+      (
+        await fetch(`${srv.address}/v1/memory?streamId=missing-stream`, {
+          headers: { "x-principal": JSON.stringify(admin) },
+        })
+      ).status,
+    ).toBe(404);
+
+    const errDb = await createPgliteDatabase();
     const errSrv = await startServer({
       port: 0,
+      db: errDb,
       config: {
         port: 0,
         storage: { adapter: "pglite", path: "memory://" },
@@ -544,28 +545,6 @@ describe("Wave 4B: memory & search full branch coverage", () => {
     });
     cleanups.push(() => errSrv.close());
 
-    const origAssert = errSrv.service.assertCanReadStream.bind(errSrv.service);
-    errSrv.service.assertCanReadStream = async () => {
-      if (errorMode === "notfound") throw new NotFoundError("nf");
-      if (errorMode === "validation") throw new ValidationError("val");
-      if (errorMode === "generic") throw new Error("gen");
-      throw "raw-str-err";
-    };
-    for (const [mode, expectedStatus] of [
-      ["notfound", 404],
-      ["validation", 400],
-      ["generic", 500],
-      ["nonerror", 500],
-    ] as const) {
-      errorMode = mode;
-      const r = await fetch(`${errSrv.address}/v1/memory?streamId=s1`, {
-        headers: { "x-principal": JSON.stringify(admin) },
-      });
-      expect(r.status).toBe(expectedStatus);
-    }
-    errSrv.service.assertCanReadStream = origAssert;
-
-    // Promote where post-promote loadMemoryById returns null -> exercises `updated ?? unit`
     const eOrg = await errSrv.service.createOrg("EOrg");
     const eAdmId = await errSrv.service.createActor(eOrg, "human", "EAdm");
     const eAdm: Principal = {
@@ -588,16 +567,25 @@ describe("Wave 4B: memory & search full branch coverage", () => {
         })
       ).json()) as { units: { id: string }[] }
     ).units;
-    const origPromote = errSrv.service.recordMemoryPromotion.bind(errSrv.service);
-    errSrv.service.recordMemoryPromotion = async (p, input) => {
-      await origPromote(p, input);
-      await errSrv.db.query("DELETE FROM memory_units WHERE id=?", [input.memoryId]);
-    };
+    const unsubPromote = errSrv.bus.subscribe(async (ev) => {
+      if (ev.type === "memory.promoted") {
+        await errSrv.db.query("DELETE FROM memory_units WHERE id=?", [eUnits[0]!.id]);
+      }
+    });
     const promNullRes = await fetch(`${errSrv.address}/v1/memory/${eUnits[0]!.id}/promote`, {
       method: "POST",
       headers: { "x-principal": JSON.stringify(eAdm) },
     });
+    unsubPromote();
     expect(promNullRes.status).toBe(200);
+
+    // ValidationError (400) from service during memory list when streamId is malformed or closed DB triggers 500 without leaking DB error details
+    await errDb.close?.();
+    const closedDbRes = await fetch(`${errSrv.address}/v1/memory?promoted=true`, {
+      headers: { "x-principal": JSON.stringify(eAdm) },
+    });
+    expect(closedDbRes.status).toBe(500);
+    expect(await closedDbRes.json()).toEqual({ error: "internal error", code: "INTERNAL_ERROR" });
   });
 
   it("covers search plugin, schemas, indexer, backfill, and routes edge cases", async () => {
