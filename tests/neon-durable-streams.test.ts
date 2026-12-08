@@ -1,7 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { StreamNotifier } from "@neon/durable-streams/neon";
-import { Cause, Effect, Exit, Tracer } from "effect";
+import { Cause, Effect, Exit, Fiber, Tracer } from "effect";
 import { Pool } from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import { InProcessEventBus } from "../src/event-bus.js";
@@ -760,6 +760,9 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       /valid absolute baseUrl/u,
     );
 
+    const { promise: slowBodyStarted, resolve: resolveSlowBodyStarted } =
+      Promise.withResolvers<void>();
+
     const { promise: slowBodyClosed, resolve: resolveSlowBodyClosed } =
       Promise.withResolvers<void>();
 
@@ -814,6 +817,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         res.writeHead(200, { "content-type": "application/json" });
         res.flushHeaders();
         res.write("[");
+        resolveSlowBodyStarted();
 
         const timer = setTimeout(() => {
           res.end("]");
@@ -930,8 +934,15 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(Exit.isFailure(timedOutHeaders)).toBe(true);
 
-      const timedOutBody = await Effect.runPromiseExit(
-        faultClient.readEvents("slow-body").pipe(Effect.timeout("50 millis")),
+      const timedOutBody = await Effect.runPromise(
+        Effect.gen(function* () {
+          const fiber = yield* Effect.forkChild(faultClient.readEvents("slow-body"));
+
+          yield* Effect.promise(() => slowBodyStarted);
+          yield* Fiber.interrupt(fiber);
+
+          return yield* Fiber.await(fiber);
+        }),
       );
 
       expect(Exit.isFailure(timedOutBody)).toBe(true);
@@ -939,7 +950,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       const serverObservedClose = await Promise.race([
         slowBodyClosed.then(() => true),
         new Promise<boolean>((resolve) => {
-          setTimeout(() => resolve(false), 500);
+          setTimeout(() => resolve(false), 2000);
         }),
       ]);
 

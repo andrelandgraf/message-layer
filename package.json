@@ -126,21 +126,15 @@
     "ws": "8.18.3"
   },
   "peerDependencies": {
-    "@mariozechner/pi-ai": "0.66.1",
     "@mariozechner/pi-coding-agent": "0.66.1"
   },
   "peerDependenciesMeta": {
-    "@mariozechner/pi-ai": {
-      "optional": true
-    },
     "@mariozechner/pi-coding-agent": {
       "optional": true
     }
   },
   "devDependencies": {
     "@effect/tsgo": "0.74.4",
-    "@effect/vitest": "4.2.0",
-    "@mariozechner/pi-ai": "0.66.1",
     "@mariozechner/pi-coding-agent": "0.66.1",
     "@oxlint/plugins": "1.96.0",
     "@tanstack/oracles": "0.0.1",
@@ -148,7 +142,6 @@
     "@types/pg": "^8.20.0",
     "@types/ws": "8.18.1",
     "@vitest/coverage-v8": "5.1.2",
-    "fallow": "^2.69.0",
     "fast-check": "4.11.0",
     "oxlint": "1.96.0",
     "oxlint-tsgolint": "7.0.2009",

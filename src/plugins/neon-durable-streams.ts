@@ -55,7 +55,6 @@ const resolvePluginPool = (
 
   const managedPool = new Pool({
     connectionString,
-    ssl: { rejectUnauthorized: false },
     connectionTimeoutMillis: 10_000,
     query_timeout: 10_000,
   });
