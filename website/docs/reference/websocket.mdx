@@ -9,9 +9,9 @@ Enable the `websocket` plugin to mount `GET /v1/ws` (configurable via `path`) on
 
 Supply the principal through one of three mechanisms on upgrade:
 
-1. `x-principal` HTTP header (Node.js clients such as `ws`)
-2. `?principal=<url-encoded-json>` query parameter (browsers)
-3. `?token=<hs256-jwt>` when `principal-token-auth` is enabled
+1. `x-principal` HTTP header (trusted backend Node.js clients such as `ws`)
+2. `?principal=<url-encoded-json>` query parameter (trusted local development only; self-asserted with no signature check)
+3. `?token=<hs256-jwt>` when `principal-token-auth` is paired with `api-key-header-auth` (`strict: true`) (browsers and untrusted clients)
 
 When `api-key-header-auth` is enabled without `principal-token-auth`, the upgrade check reads only the configured HTTP header (`x-api-key`), not query parameters. Browsers cannot set custom upgrade headers, so pair `api-key-header-auth` with `principal-token-auth` and connect with `?token=<hs256-jwt>`.
 

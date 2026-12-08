@@ -26,7 +26,7 @@ apiKeyAuthPlugin({ strict: true, headerName: "x-api-key" })
 Import: `import { principalTokenAuthPlugin, mintPrincipalToken } from "message-layer/plugins/principal-token-auth"`
 Name: `"principal-token-auth"`
 
-Verifies short-lived HS256 JWTs minted by your host application (`Authorization: Bearer <jwt>` over HTTP or `?token=<jwt>` over HTTP and WebSocket) and injects `x-principal` (and optionally `x-api-key`) downstream. Browsers authenticate without ever holding the static API key.
+Verifies short-lived HS256 JWTs minted by your host application (`Authorization: Bearer <jwt>` over HTTP or `?token=<jwt>` over HTTP and WebSocket) and injects `x-principal` (and optionally `x-api-key`) downstream. Browsers authenticate without ever holding the static API key. Requests with a missing or invalid token pass through unchanged, so `principal-token-auth` only enforces authentication when paired with `api-key-header-auth` (`strict: true`).
 
 | Option | Default | Description |
 | --- | --- | --- |

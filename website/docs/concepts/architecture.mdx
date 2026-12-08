@@ -71,7 +71,7 @@ At the package boundary, `MessageLayer` and `MessageLayerClient` expose standard
 ## Trade-offs to keep in mind
 
 - **In-process `EventBus` is single-node.** WebSocket push and plugin `onEvent` handlers fire inside the Node.js process that handled the write. For multi-isolate or serverless deployments, pair Postgres with `@neon/durable-streams` and Neon Realtime (`examples/neon-baas`) so stream consumers wake across isolates.
-- **Authentication stays in your host.** `message-layer` does not ship user passwords, OAuth providers or session cookies. Your host verifies callers (for example with Better Auth or Neon Auth JWKS) and passes a resolved `Principal`, or uses `principal-token-auth` to let browsers authenticate directly with short-lived HS256 JWTs.
+- **Authentication stays in your host.** `message-layer` does not ship user passwords, OAuth providers or session cookies. Your host verifies callers (for example with Better Auth or Neon Auth JWKS) and passes a resolved `Principal`, or pairs `api-key-header-auth` (`strict: true`) with `principal-token-auth` so browsers authenticate directly with short-lived HS256 JWTs.
 - **Strict append-only semantics.** Messages cannot be edited in place. Redacting a message wipes its parts and marks `redacted: true`, leaving its `streamSeq` slot intact so sequence numbers stay gap-free.
 
 ## Next in core concepts

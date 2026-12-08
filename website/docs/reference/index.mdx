@@ -47,7 +47,7 @@ Permission errors include `capability`, `resourceType` and `resourceId` when ava
 | `200` | - | Request succeeded (including replayed idempotent appends and `autoRequestOnDeny` responses) |
 | `201` | - | Created (`POST /v1/commands`) |
 | `400` | `VALIDATION` | Malformed body, missing field, invalid enum or invalid lifecycle transition |
-| `401` | none | Missing or invalid `x-principal`, missing/wrong `x-api-key` or invalid bearer token |
+| `401` | none | Missing or invalid `x-principal`, missing/wrong `x-api-key` (including after a bearer token fails verification) or replayed `jti` |
 | `403` | `PERMISSION_DENIED` | Actor lacks required scope/grant, belongs to another org or is not a member of a private stream |
 | `404` | `NOT_FOUND` | Referenced channel, thread, message, grant, artifact or permission request does not exist in the org |
 | `500` | `ERROR` | Unexpected server error |

@@ -31,7 +31,7 @@ Every mode runs the same `MessageLayer` service over the same `SqlDatabase` inte
 | Mode | Database | Typical use |
 | --- | --- | --- |
 | **Local-first** | Embedded PGlite (`memory://` or `./.data/db`) | Local dev, CLI tools and zero-mock tests with no Docker required |
-| **Hosted** | Postgres (`pg.Pool`) | Production Node.js servers with `api-key-header-auth` or `principal-token-auth` |
+| **Hosted** | Postgres (`pg.Pool`) | Production Node.js servers with `api-key-header-auth` (`strict: true`), plus `principal-token-auth` for browsers |
 | **Neon BaaS** | Lakebase Postgres, Neon Functions, Object Storage, Realtime, Durable Streams and Auth | Serverless deployment with JWKS bearer auth and cross-isolate stream fan-out |
 
 ## Where to start

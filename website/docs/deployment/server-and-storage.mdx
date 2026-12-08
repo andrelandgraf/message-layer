@@ -69,17 +69,17 @@ When running `node --enable-source-maps dist/server.js`, configuration is parsed
 | `ARTIFACTS_S3_FORCE_PATH_STYLE` | `true` when endpoint is set | Path-style bucket URLs |
 | `ARTIFACTS_S3_ACCESS_KEY_ID` | AWS credential chain | Static access key ID |
 | `ARTIFACTS_S3_SECRET_ACCESS_KEY` | AWS credential chain | Static secret access key |
-| `PLUGINS` | none | Comma-separated built-in plugin names (for example `request-logging,websocket,webhooks`) |
+| `PLUGINS` | none | Comma-separated built-in plugin names with default options (for example `request-logging,websocket,webhooks`); use `MESSAGE_LAYER_CONFIG` to pass plugin options such as `strict: true` on `api-key-header-auth` |
 | `MESSAGE_LAYER_API_KEY` | none | Shared secret checked by `api-key-header-auth` |
 | `MESSAGE_LAYER_TOKEN_SECRET` | none | HS256 signing secret checked by `principal-token-auth` |
-| `MESSAGE_LAYER_CONFIG` | none | Full JSON config string (overrides individual env vars) |
+| `MESSAGE_LAYER_CONFIG` | none | Full JSON config string (overrides individual env vars and supports per-plugin options) |
 
 ```bash
 STORAGE_ADAPTER=postgres \
 STORAGE_PATH="$DATABASE_URL" \
 MESSAGE_LAYER_API_KEY="$MESSAGE_LAYER_API_KEY" \
 MESSAGE_LAYER_TOKEN_SECRET="$MESSAGE_LAYER_TOKEN_SECRET" \
-PLUGINS=request-logging,api-key-header-auth,principal-token-auth,websocket \
+MESSAGE_LAYER_CONFIG='{"plugins":["request-logging",{"name":"api-key-header-auth","options":{"strict":true}},"principal-token-auth","websocket"]}' \
 node --enable-source-maps dist/server.js
 ```
 
