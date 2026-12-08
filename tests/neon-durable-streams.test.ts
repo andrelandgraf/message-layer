@@ -131,10 +131,7 @@ const createInProcessNotifier = (): {
   readonly notifier: StreamNotifier;
   readonly enteredLiveWait: Promise<void>;
 } => {
-  let resolveEntered!: () => void;
-  const enteredLiveWait = new Promise<void>((resolve) => {
-    resolveEntered = resolve;
-  });
+  const { promise: enteredLiveWait, resolve: resolveEntered } = Promise.withResolvers<void>();
 
   return {
     enteredLiveWait,
@@ -622,7 +619,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       // Live long-poll delivers a newly appended event while Bob is a member.
       const deliveryPromise = transport.fetch(
         new Request(
-          `http://localhost/v1/stream/streams/${privCh}?offset=${encodeURIComponent(initial.nextOffset!)}&live=long-poll`,
+          `http://localhost/v1/stream/streams/${privCh}?offset=${encodeURIComponent(initial.nextOffset)}&live=long-poll`,
           { headers: { authorization: "Bearer bob-token" } },
         ),
       );
@@ -642,14 +639,14 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       const deliveredFrames = (await deliveredRes.json()) as DomainEvent[];
 
       expect(deliveredFrames.some((evt) => evt.type === "message.appended")).toBe(true);
-      const afterLiveOffset = deliveredRes.headers.get("stream-next-offset");
+      const afterLiveOffset = deliveredRes.headers.get("stream-next-offset") ?? "";
 
-      expect(afterLiveOffset).toBeTruthy();
+      expect(afterLiveOffset.length).toBeGreaterThan(0);
 
       // Open a second live long-poll on the quiet stream and verify expiresAt terminates it at maxLiveSessionMs (~400ms) instead of hanging for 5s.
       const expiryPromise = transport.fetch(
         new Request(
-          `http://localhost/v1/stream/streams/${privCh}?offset=${encodeURIComponent(afterLiveOffset!)}&live=long-poll`,
+          `http://localhost/v1/stream/streams/${privCh}?offset=${encodeURIComponent(afterLiveOffset)}&live=long-poll`,
           { headers: { authorization: "Bearer bob-token" } },
         ),
       );
@@ -736,10 +733,8 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       /valid absolute baseUrl/u,
     );
 
-    let resolveSlowBodyClosed!: () => void;
-    const slowBodyClosed = new Promise<void>((resolve) => {
-      resolveSlowBodyClosed = resolve;
-    });
+    const { promise: slowBodyClosed, resolve: resolveSlowBodyClosed } =
+      Promise.withResolvers<void>();
 
     const faultServer = createHttpServer((req, res) => {
       if (req.url?.includes("missing-with-body")) {
@@ -1412,6 +1407,8 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       const alice = makePrincipal(orgId, aliceId);
       await service.createChannel(alice, "retry-ch", "public");
 
+      await expect(transportWithOnError.close({ deadlineMs: -1 })).rejects.toThrow(RangeError);
+      await expect(transportWithOnError.close({ deadlineMs: 400_000 })).rejects.toThrow(RangeError);
       await transportWithOnError.close({ deadlineMs: 150 });
       expect(reportedErrors.length).toBeGreaterThan(0);
 
@@ -1421,10 +1418,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       let skippedAfterTimeoutHits = 0;
       const seenProducerIds = new Set<string>();
       const permanentReports: Error[] = [];
-      let releaseSlowDelete!: () => void;
-      const slowDeleteGate = new Promise<void>((resolve) => {
-        releaseSlowDelete = resolve;
-      });
+      const { promise: slowDeleteGate, resolve: releaseSlowDelete } = Promise.withResolvers<void>();
 
       const mirrorFaultServer = createHttpServer((req, res) => {
         if (req.url?.includes("always-503")) {
@@ -1559,12 +1553,13 @@ describe("neon-durable-streams transport adapter and plugin", () => {
               method: request.method,
               headers: request.headers,
               body: request.method === "POST" ? await request.text() : undefined,
+              signal: request.signal,
             },
           );
 
           return globalThis.fetch(forwarded);
         },
-      } as never;
+      };
 
       const mirrorer = createStreamMirrorer({
         server: forwardServer,

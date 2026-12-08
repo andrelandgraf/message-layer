@@ -73,6 +73,15 @@ type ResponseWithBody = {
   readonly body: string;
 };
 
+type ReadTransportOutcome =
+  | { readonly kind: "ok"; readonly result: DurableStreamReadResult }
+  | { readonly kind: "denied"; readonly status: number; readonly body: string }
+  | { readonly kind: "not_found"; readonly body: string };
+
+type HeadTransportOutcome =
+  | { readonly kind: "ok"; readonly result: DurableStreamHeadResult }
+  | { readonly kind: "denied"; readonly status: number; readonly body: string };
+
 const stripTrailingSlash = (value: string): string =>
   value.endsWith("/") ? stripTrailingSlash(value.slice(0, -1)) : value;
 
@@ -154,7 +163,8 @@ const requireNextOffset = (
   return Effect.succeed(nextOffset);
 };
 
-const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
+// Keep 401/403/404 as non-error outcomes inside the span so caller denials do not fail traces.
+const fetchReadOutcome = Effect.fn("neon_durable_streams.read_events")(function* (
   runtime: ClientRuntime,
   streamId: string,
   readOptions?: { readonly offset?: string },
@@ -171,7 +181,7 @@ const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
 
   const response = yield* sendRequest(runtime.fetchFn, "readEvents", request);
 
-  return yield* dispatchStatus<DurableStreamReadResult, DurableStreamReadError>(response.status, {
+  return yield* dispatchStatus<ReadTransportOutcome, DurableStreamTransportError>(response.status, {
     onOk: () =>
       Effect.gen(function* () {
         const nextOffset = yield* requireNextOffset("readEvents", response.headers);
@@ -187,30 +197,25 @@ const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
         }
 
         return {
-          events: decoded.events,
-          nextOffset,
-          upToDate: response.headers.get("stream-up-to-date") === "true",
+          kind: "ok" as const,
+          result: {
+            events: decoded.events,
+            nextOffset,
+            upToDate: response.headers.get("stream-up-to-date") === "true",
+          },
         };
       }),
     onAccessDenied: () =>
-      Effect.fail(
-        DurableStreamAccessDeniedError.make({
-          operation: "readEvents",
-          streamId,
-          status: response.status,
-          message: formatAccessDeniedMessage("readEvents", response.status, response.body),
-        }),
-      ),
-    onNotFound: () => {
-      const detail = truncateErrorBody(response.body);
-
-      return Effect.fail(
-        DurableStreamNotFoundError.make({
-          streamId,
-          message: detail.length > 0 ? detail : `stream "${streamId}" not found`,
-        }),
-      );
-    },
+      Effect.succeed({
+        kind: "denied" as const,
+        status: response.status,
+        body: response.body,
+      }),
+    onNotFound: () =>
+      Effect.succeed({
+        kind: "not_found" as const,
+        body: response.body,
+      }),
     onError: () =>
       Effect.fail(
         DurableStreamTransportError.make({
@@ -222,7 +227,40 @@ const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
   });
 });
 
-const runHead = Effect.fn("neon_durable_streams.head")(function* (
+const runReadEvents = (
+  runtime: ClientRuntime,
+  streamId: string,
+  readOptions?: { readonly offset?: string },
+): Effect.Effect<DurableStreamReadResult, DurableStreamReadError> =>
+  fetchReadOutcome(runtime, streamId, readOptions).pipe(
+    Effect.flatMap((outcome): Effect.Effect<DurableStreamReadResult, DurableStreamReadError> => {
+      if (outcome.kind === "ok") {
+        return Effect.succeed(outcome.result);
+      }
+
+      if (outcome.kind === "denied") {
+        return Effect.fail(
+          DurableStreamAccessDeniedError.make({
+            operation: "readEvents",
+            streamId,
+            status: outcome.status,
+            message: formatAccessDeniedMessage("readEvents", outcome.status, outcome.body),
+          }),
+        );
+      }
+
+      const detail = truncateErrorBody(outcome.body);
+
+      return Effect.fail(
+        DurableStreamNotFoundError.make({
+          streamId,
+          message: detail.length > 0 ? detail : `stream "${streamId}" not found`,
+        }),
+      );
+    }),
+  );
+
+const fetchHeadOutcome = Effect.fn("neon_durable_streams.head")(function* (
   runtime: ClientRuntime,
   streamId: string,
 ) {
@@ -233,29 +271,32 @@ const runHead = Effect.fn("neon_durable_streams.head")(function* (
 
   const response = yield* sendRequest(runtime.fetchFn, "head", request);
 
-  return yield* dispatchStatus<DurableStreamHeadResult, DurableStreamHeadError>(response.status, {
+  return yield* dispatchStatus<HeadTransportOutcome, DurableStreamTransportError>(response.status, {
     onOk: () =>
       requireNextOffset("head", response.headers).pipe(
         Effect.map((nextOffset) => ({
-          exists: true as const,
-          nextOffset,
-          contentType: response.headers.get("content-type"),
+          kind: "ok" as const,
+          result: {
+            exists: true as const,
+            nextOffset,
+            contentType: response.headers.get("content-type"),
+          },
         })),
       ),
     onAccessDenied: () =>
-      Effect.fail(
-        DurableStreamAccessDeniedError.make({
-          operation: "head",
-          streamId,
-          status: response.status,
-          message: formatAccessDeniedMessage("head", response.status, response.body),
-        }),
-      ),
+      Effect.succeed({
+        kind: "denied" as const,
+        status: response.status,
+        body: response.body,
+      }),
     onNotFound: () =>
       Effect.succeed({
-        exists: false,
-        nextOffset: null,
-        contentType: null,
+        kind: "ok" as const,
+        result: {
+          exists: false as const,
+          nextOffset: null,
+          contentType: null,
+        },
       }),
     onError: () =>
       Effect.fail(
@@ -267,6 +308,27 @@ const runHead = Effect.fn("neon_durable_streams.head")(function* (
       ),
   });
 });
+
+const runHead = (
+  runtime: ClientRuntime,
+  streamId: string,
+): Effect.Effect<DurableStreamHeadResult, DurableStreamHeadError> =>
+  fetchHeadOutcome(runtime, streamId).pipe(
+    Effect.flatMap((outcome): Effect.Effect<DurableStreamHeadResult, DurableStreamHeadError> => {
+      if (outcome.kind === "ok") {
+        return Effect.succeed(outcome.result);
+      }
+
+      return Effect.fail(
+        DurableStreamAccessDeniedError.make({
+          operation: "head",
+          streamId,
+          status: outcome.status,
+          message: formatAccessDeniedMessage("head", outcome.status, outcome.body),
+        }),
+      );
+    }),
+  );
 
 export const createNeonDurableStreamsClient = (
   options: NeonDurableStreamsClientOptions,

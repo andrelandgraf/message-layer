@@ -26,6 +26,8 @@ import { INTERNAL_MIRROR_SUBJECT, createStreamMirrorer } from "./mirror.js";
 import { normalizeBasePath, parseDurableStreamPath } from "./protocol.js";
 
 const DEFAULT_MAX_LIVE_SESSION_MS = 30_000;
+const DEFAULT_CLOSE_DEADLINE_MS = 4000;
+const MAX_CLOSE_DEADLINE_MS = 300_000;
 
 export type NeonDurableStreamsMigrationOptions = {
   readonly schema?: string;
@@ -253,6 +255,8 @@ export const createNeonDurableStreamsTransport = (
       ? null
       : options.bus.subscribe(async (event) => mirrorer.enqueueMirror(event));
 
+  let closePromise: Promise<void> | null = null;
+
   return {
     basePath,
     fetch: async (request: Request) => server.fetch(request),
@@ -262,29 +266,39 @@ export const createNeonDurableStreamsTransport = (
     maintain: async (maintainOptions?: MaintenanceOptions) => server.maintain(maintainOptions),
     inspectHealth: async () => server.inspectHealth(),
     close: async (closeOptions?: { readonly deadlineMs?: number }) => {
-      if (mirrorer.markClosed()) {
-        return;
+      const deadlineMs = closeOptions?.deadlineMs ?? DEFAULT_CLOSE_DEADLINE_MS;
+
+      if (!Number.isInteger(deadlineMs) || deadlineMs < 0 || deadlineMs > MAX_CLOSE_DEADLINE_MS) {
+        throw new RangeError(
+          `neon-durable-streams close deadlineMs must be an integer between 0 and ${MAX_CLOSE_DEADLINE_MS}`,
+        );
       }
 
-      unsubscribe?.();
+      if (closePromise !== null) {
+        return closePromise;
+      }
 
-      const startedAt = Date.now();
-      const deadlineMs = closeOptions?.deadlineMs;
+      const runClose = async (): Promise<void> => {
+        unsubscribe?.();
 
-      try {
-        await mirrorer.flush(deadlineMs);
-      } finally {
-        const remainingCloseOptions =
-          deadlineMs === undefined
-            ? undefined
-            : { deadlineMs: Math.max(0, deadlineMs - (Date.now() - startedAt)) };
+        const startedAt = Date.now();
 
         try {
-          await server.close(remainingCloseOptions);
+          await mirrorer.flush(deadlineMs);
         } finally {
-          await mirrorer.dispose();
+          const remainingMs = Math.max(0, deadlineMs - (Date.now() - startedAt));
+
+          try {
+            await server.close({ deadlineMs: remainingMs });
+          } finally {
+            await mirrorer.dispose();
+          }
         }
-      }
+      };
+
+      closePromise = runClose();
+
+      return closePromise;
     },
   };
 };

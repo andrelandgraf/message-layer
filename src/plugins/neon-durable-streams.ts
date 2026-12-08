@@ -9,7 +9,7 @@ import type {
   AuthenticatePrincipalResult,
   NeonDurableStreamsTransport,
 } from "../transports/neon-durable-streams.js";
-import { toTransportErrorMessage } from "../transports/neon-durable-streams/errors.js";
+import { formatErrorDetail } from "../transports/neon-durable-streams/errors.js";
 import { normalizeBasePath } from "../transports/neon-durable-streams/protocol.js";
 
 export type NeonDurableStreamsPluginOptions = {
@@ -140,7 +140,7 @@ export const neonDurableStreamsPlugin = (
           return Response.json(health, { status: health.ready ? 200 : 503 });
         } catch (error) {
           ctx.logger(
-            `[neon-durable-streams] health check failed: ${toTransportErrorMessage(error)}`,
+            `[neon-durable-streams] health check failed: ${formatErrorDetail(error)}`,
           );
 
           return Response.json({ ready: false }, { status: 503 });

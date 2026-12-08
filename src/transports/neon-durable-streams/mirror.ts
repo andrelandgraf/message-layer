@@ -45,12 +45,11 @@ class PermanentMirrorError extends Schema.TaggedError<
 export type StreamMirrorer = {
   readonly enqueueMirror: (event: DomainEvent) => Promise<void>;
   readonly flush: (deadlineMs?: number) => Promise<boolean>;
-  readonly markClosed: () => boolean;
   readonly dispose: () => Promise<void>;
 };
 
 type MirrorDependencies = {
-  readonly server: DurableStreamsServer;
+  readonly server: Pick<DurableStreamsServer, "fetch">;
   readonly internalRequests: WeakMap<Request, string>;
   readonly basePath: string;
   readonly onFailure: (error: Error) => void;
@@ -73,6 +72,18 @@ type MirrorRequestTarget = {
 type MirrorResponseSummary = {
   readonly status: number;
   readonly body: string;
+};
+
+type MirrorOperationInput = {
+  readonly deps: MirrorDependencies;
+  readonly semaphore: Semaphore.Semaphore;
+  readonly operation: "append" | "delete";
+  readonly target: MirrorRequestTarget;
+  readonly event: DomainEvent;
+  readonly execute: (signal: AbortSignal) => Promise<MirrorResponseSummary>;
+  readonly isSuccessStatus: (status: number) => boolean;
+  readonly onSuccess?: () => void;
+  readonly onFailure?: () => void;
 };
 
 const reportFailure = (deps: MirrorDependencies, message: string, cause?: unknown): void => {
@@ -125,8 +136,13 @@ const createInternalRequest = (
 const deleteOnce = async (
   deps: MirrorDependencies,
   target: MirrorRequestTarget,
+  signal: AbortSignal,
 ): Promise<MirrorResponseSummary> => {
-  const request = createInternalRequest(deps, target.orgId, target.url, { method: "DELETE" });
+  const request = createInternalRequest(deps, target.orgId, target.url, {
+    method: "DELETE",
+    signal,
+  });
+
   const response = await deps.server.fetch(request);
 
   return response.status === 204 || response.status === 404
@@ -134,45 +150,45 @@ const deleteOnce = async (
     : { status: response.status, body: await response.text() };
 };
 
-const postEventFrame = async (
-  deps: MirrorDependencies,
-  target: MirrorRequestTarget,
-  body: string,
-  producer: ProducerContext,
-): Promise<Response> =>
-  deps.server.fetch(
-    createInternalRequest(deps, target.orgId, target.url, {
+type AppendAttempt = {
+  readonly deps: MirrorDependencies;
+  readonly target: MirrorRequestTarget;
+  readonly body: string;
+  readonly producer: ProducerContext;
+  readonly signal: AbortSignal;
+};
+
+const postEventFrame = async (attempt: AppendAttempt): Promise<Response> =>
+  attempt.deps.server.fetch(
+    createInternalRequest(attempt.deps, attempt.target.orgId, attempt.target.url, {
       method: "POST",
       headers: {
         "content-type": "application/json",
-        "producer-id": producer.producerId,
-        "producer-epoch": String(producer.cursor.epoch),
-        "producer-seq": String(producer.cursor.seq),
+        "producer-id": attempt.producer.producerId,
+        "producer-epoch": String(attempt.producer.cursor.epoch),
+        "producer-seq": String(attempt.producer.cursor.seq),
       },
-      body,
+      body: attempt.body,
+      signal: attempt.signal,
     }),
   );
 
-const appendOnce = async (
-  deps: MirrorDependencies,
-  target: MirrorRequestTarget,
-  body: string,
-  producer: ProducerContext,
-): Promise<MirrorResponseSummary> => {
-  let finalResponse = await postEventFrame(deps, target, body, producer);
+const appendOnce = async (attempt: AppendAttempt): Promise<MirrorResponseSummary> => {
+  let finalResponse = await postEventFrame(attempt);
 
   if (finalResponse.status === 404) {
-    const created = await deps.server.fetch(
-      createInternalRequest(deps, target.orgId, target.url, {
+    const created = await attempt.deps.server.fetch(
+      createInternalRequest(attempt.deps, attempt.target.orgId, attempt.target.url, {
         method: "PUT",
         headers: { "content-type": "application/json" },
+        signal: attempt.signal,
       }),
     );
 
     if (created.status === 200 || created.status === 201) {
       // Fresh stream has no producer state; start a clean epoch at seq 0 so the first append is accepted.
-      producer.advanceEpoch();
-      finalResponse = await postEventFrame(deps, target, body, producer);
+      attempt.producer.advanceEpoch();
+      finalResponse = await postEventFrame(attempt);
     } else {
       finalResponse = created;
     }
@@ -183,27 +199,19 @@ const appendOnce = async (
     : { status: finalResponse.status, body: await finalResponse.text() };
 };
 
-type MirrorOperationInput = {
-  readonly deps: MirrorDependencies;
-  readonly operation: "append" | "delete";
-  readonly target: MirrorRequestTarget;
-  readonly event: DomainEvent;
-  readonly execute: () => Promise<MirrorResponseSummary>;
-  readonly isSuccessStatus: (status: number) => boolean;
-  readonly onSuccess?: () => void;
-  readonly onFailure?: () => void;
-};
-
 const runMirrorOperationEffect = (input: MirrorOperationInput): Effect.Effect<void> =>
   Effect.gen(function* () {
-    const response = yield* Effect.tryPromise({
-      try: input.execute,
-      catch: (cause) =>
-        RetryableMirrorError.make({
-          message: toTransportErrorMessage(cause),
-          cause,
-        }),
-    });
+    // Acquire a pool-concurrency permit per attempt so sleeping retries never block healthy streams.
+    const response = yield* input.semaphore.withPermits(1)(
+      Effect.tryPromise({
+        try: async (signal) => input.execute(signal),
+        catch: (cause) =>
+          RetryableMirrorError.make({
+            message: toTransportErrorMessage(cause),
+            cause,
+          }),
+      }),
+    );
 
     if (input.isSuccessStatus(response.status)) {
       input.onSuccess?.();
@@ -284,9 +292,14 @@ const awaitDrain = (
   );
 };
 
+type MirrorActionContext = {
+  readonly deps: MirrorDependencies;
+  readonly producers: ProducerRegistry;
+  readonly semaphore: Semaphore.Semaphore;
+};
+
 const buildActionEffect = (
-  deps: MirrorDependencies,
-  producers: ProducerRegistry,
+  ctx: MirrorActionContext,
   action: MirrorAction,
   event: DomainEvent,
 ): Effect.Effect<void> => {
@@ -296,32 +309,34 @@ const buildActionEffect = (
   const target: MirrorRequestTarget = {
     streamId: action.streamId,
     streamPath,
-    url: `${INTERNAL_ORIGIN}${deps.basePath}/${streamPath}`,
+    url: `${INTERNAL_ORIGIN}${ctx.deps.basePath}/${streamPath}`,
     orgId: event.orgId,
   };
 
   if (action.kind === "delete") {
-    producers.delete(queueKey);
+    ctx.producers.delete(queueKey);
 
     return runMirrorOperationEffect({
-      deps,
+      deps: ctx.deps,
+      semaphore: ctx.semaphore,
       operation: "delete",
       target,
       event,
-      execute: async () => deleteOnce(deps, target),
+      execute: async (signal) => deleteOnce(ctx.deps, target, signal),
       isSuccessStatus: (status) => status === 204 || status === 404,
     });
   }
 
   const body = JSON.stringify(event);
-  const producer = producers.get(queueKey);
+  const producer = ctx.producers.get(queueKey);
 
   return runMirrorOperationEffect({
-    deps,
+    deps: ctx.deps,
+    semaphore: ctx.semaphore,
     operation: "append",
     target,
     event,
-    execute: async () => appendOnce(deps, target, body, producer),
+    execute: async (signal) => appendOnce({ deps: ctx.deps, target, body, producer, signal }),
     isSuccessStatus: (status) => status === 200 || status === 204,
     onSuccess: () => {
       producer.cursor.seq += 1;
@@ -338,10 +353,10 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
   const producers = createProducerRegistry(deps.maxProducerCursors ?? DEFAULT_MAX_PRODUCER_CURSORS);
   const maxPendingActions = deps.maxPendingActions ?? DEFAULT_MAX_PENDING_ACTIONS;
   const semaphore = Semaphore.makeUnsafe(deps.maxConcurrency ?? DEFAULT_MIRROR_CONCURRENCY);
+  const actionCtx: MirrorActionContext = { deps, producers, semaphore };
   const streamQueues = new Map<string, Promise<void>>();
   const inFlightMirrors = new Set<Promise<void>>();
   let pendingActions = 0;
-  let closed = false;
   let abandoned = false;
 
   const enqueueAction = async (action: MirrorAction, event: DomainEvent): Promise<void> => {
@@ -368,9 +383,7 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
           return;
         }
 
-        await runtime.runPromise(
-          semaphore.withPermits(1)(buildActionEffect(deps, producers, action, event)),
-        );
+        await runtime.runPromise(buildActionEffect(actionCtx, action, event));
       }),
     );
 
@@ -424,13 +437,6 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
       }
 
       return drained;
-    },
-    markClosed: () => {
-      const alreadyClosed = closed;
-
-      closed = true;
-
-      return alreadyClosed;
     },
     dispose: async () => {
       abandoned = true;
