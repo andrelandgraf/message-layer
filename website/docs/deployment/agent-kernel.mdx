@@ -11,8 +11,8 @@ When the agent tries to call a tool (such as `bash`, `read` or `write`):
 
 1. `AgentKernel` checks whether `agentPrincipal` holds `tool:execute:<toolName>` in its `scopes` or as an active grant via `GET /v1/grants/check` (which ignores resource ID scoping).
 2. If authorized, the tool executes and `AgentKernel` appends structured `tool_call` and `tool_result` parts to the stream.
-3. If the grant is missing, `AgentKernel` opens a permission request with `action: "tool:execute:<toolName>"`, `resourceType: "tool"` and `resourceId: toolName`, appends an `approval_request` message part carrying `{ requestId, toolName, toolCallId, args }`, pauses the turn (`status: "waiting_approval"`), and waits for a human or admin actor to resolve it over HTTP.
-4. Once resolved, `AgentKernel` appends an `approval_response` part. On approval, the tool executes and the agent resumes; on denial, the tool call returns a blocked result to the model.
+3. If the grant is missing, `AgentKernel` opens a permission request with `action: "tool:execute:<toolName>"`, `resourceType: "tool"` and `resourceId: toolName`, appends an `approval_request` message part carrying `{ requestId, toolName, toolCallId, args }`, pauses the turn (`status: "waiting_approval"`), and waits until host code calls `kernel.approve(requestId)` or `kernel.deny(requestId)` (which resolve the request through `adminPrincipal`).
+4. Once host code settles the approval, `AgentKernel` appends an `approval_response` part. On approval, the tool executes and the agent resumes; on denial, the tool call returns a blocked result to the model.
 
 ## Configuration
 

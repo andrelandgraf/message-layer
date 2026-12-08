@@ -9,7 +9,7 @@ description: Subscribe to stream events over WebSocket in Node.js and call memor
 
 ### `subscribe(streamId, options)`
 
-Opens a WebSocket connection to `/v1/ws`, replays missed events with `streamSeq > fromSeq` and pushes live events as they arrive. Requires the `websocket` plugin on the server.
+Opens a WebSocket connection to `/v1/ws`, replays up to 200 missed events with non-null `streamSeq > fromSeq` and pushes live events as they arrive. If a client is more than 200 events behind, catch up with `client.listStreamEvents` first. Requires the `websocket` plugin on the server.
 
 ```typescript
 const handle = client.subscribe(channelId, {
