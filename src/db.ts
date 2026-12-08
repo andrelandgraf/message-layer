@@ -1,4 +1,4 @@
-import { PGlite } from "@electric-sql/pglite";
+import type { PGlite } from "@electric-sql/pglite";
 import { Result, Schema } from "effect";
 import { Pool } from "pg";
 import { formatSchemaError } from "./core/schemas.js";
@@ -240,6 +240,7 @@ export const createPostgresDatabaseFromPool = async (
 };
 
 export const createPgliteDatabase = async (path = "memory://"): Promise<SqlDatabase> => {
+  const { PGlite } = await import("@electric-sql/pglite");
   const db = new PGlite(path);
 
   await db.exec(CORE_SCHEMA_SQL);
