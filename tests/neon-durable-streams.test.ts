@@ -1,7 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { StreamNotifier } from "@neon/durable-streams/neon";
-import { Cause, Effect, Exit, Layer, Tracer } from "effect";
+import { Cause, Effect, Exit, Tracer } from "effect";
 import { Pool } from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import { InProcessEventBus } from "../src/event-bus.js";
@@ -1424,6 +1424,17 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     const bus = new InProcessEventBus();
     const service = new MessageLayer(db, { bus });
     const reportedErrors: Error[] = [];
+    const recordedSpans: Tracer.NativeSpan[] = [];
+
+    const recordingTracer = Tracer.make({
+      span: (options) => {
+        const span = new Tracer.NativeSpan(options);
+
+        recordedSpans.push(span);
+
+        return span;
+      },
+    });
 
     const transportWithOnError = createNeonDurableStreamsTransport({
       pool,
@@ -1431,6 +1442,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       bus,
       schema: "ds_unmigrated_onerror",
       environmentId: "env-onerror",
+      tracer: recordingTracer,
       onError: (err) => {
         reportedErrors.push(err instanceof Error ? err : new Error(String(err)));
       },
@@ -1596,18 +1608,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         },
       };
 
-      const recordedSpans: Tracer.NativeSpan[] = [];
-
-      const recordingTracer = Tracer.make({
-        span: (options) => {
-          const span = new Tracer.NativeSpan(options);
-
-          recordedSpans.push(span);
-
-          return span;
-        },
-      });
-
       const mirrorer = createStreamMirrorer({
         server: forwardServer,
         internalRequests: new WeakMap(),
@@ -1620,7 +1620,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         retryMaxDelayMs: 10,
         retryWindowMs: 500,
         maxProducerCursors: 2,
-        runtimeLayer: Layer.succeed(Tracer.Tracer, recordingTracer),
+        tracer: recordingTracer,
       });
 
       try {
@@ -1635,6 +1635,15 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
         expect(postAttempts).toBe(3);
         expect(seenProducerIds.size).toBe(1);
+
+        const transientSpan = recordedSpans.find(
+          (span) =>
+            span.name === "neon_durable_streams.mirror_append" &&
+            span.attributes.get("stream_id") === "transient-5xx",
+        );
+
+        expect(transientSpan?.attributes.get("retry_attempts")).toBe(2);
+        expect(String(transientSpan?.attributes.get("last_error"))).toContain("503");
 
         await mirrorer.enqueueMirror({
           type: "message.appended",
@@ -1790,23 +1799,19 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         });
         expect(always503Hits).toBe(hitsAtDispose);
 
-        // Verify a hung mirror fetch times out and releases its concurrency permit so healthy streams still mirror.
-        const hungSignalsAborted: boolean[] = [];
-        const healthyMirrored: string[] = [];
-        const timeoutReports: Error[] = [];
+        // Verify uncancellable slow writes (like @neon/durable-streams POST/PUT ignoring signal) never duplicate appends.
+        const slowFrames: string[] = [];
 
-        const hungMirrorer = createStreamMirrorer({
+        const slowMirrorer = createStreamMirrorer({
           server: {
             fetch: async (request: Request): Promise<Response> => {
-              if (request.url.includes("hung-stream")) {
-                return new Promise<Response>(() => {
-                  request.signal.addEventListener("abort", () => {
-                    hungSignalsAborted.push(true);
-                  });
-                });
-              }
+              await new Promise((resolve) => {
+                setTimeout(resolve, 40);
+              });
 
-              healthyMirrored.push(request.url);
+              if (request.method === "POST") {
+                slowFrames.push(await request.text());
+              }
 
               return new Response(null, { status: 204 });
             },
@@ -1814,49 +1819,34 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           internalRequests: new WeakMap(),
           basePath: "/v1/stream",
           onFailure: (err) => {
-            timeoutReports.push(err);
+            permanentReports.push(err);
           },
-          maxRetries: 0,
-          attemptTimeoutMs: 40,
-          maxConcurrency: 2,
+          maxConcurrency: 1,
         });
 
         try {
-          const hung1 = hungMirrorer.enqueueMirror({
-            type: "message.appended",
-            payload: { n: 1 },
-            orgId,
-            streamId: "hung-stream-1",
-            streamSeq: 1,
-            createdAt: "2026-12-07T00:00:00.000Z",
-          });
+          await Promise.all([
+            slowMirrorer.enqueueMirror({
+              type: "message.appended",
+              payload: { n: 1 },
+              orgId,
+              streamId: "slow-uncancellable",
+              streamSeq: 1,
+              createdAt: "2026-12-07T00:00:00.000Z",
+            }),
+            slowMirrorer.enqueueMirror({
+              type: "message.appended",
+              payload: { n: 2 },
+              orgId,
+              streamId: "slow-uncancellable",
+              streamSeq: 2,
+              createdAt: "2026-12-07T00:00:00.000Z",
+            }),
+          ]);
 
-          const hung2 = hungMirrorer.enqueueMirror({
-            type: "message.appended",
-            payload: { n: 2 },
-            orgId,
-            streamId: "hung-stream-2",
-            streamSeq: 2,
-            createdAt: "2026-12-07T00:00:00.000Z",
-          });
-
-          const healthy = hungMirrorer.enqueueMirror({
-            type: "message.appended",
-            payload: { n: 3 },
-            orgId,
-            streamId: "healthy-stream",
-            streamSeq: 3,
-            createdAt: "2026-12-07T00:00:00.000Z",
-          });
-
-          await Promise.all([hung1, hung2, healthy]);
-          expect(healthyMirrored).toHaveLength(1);
-          expect(hungSignalsAborted).toHaveLength(2);
-          expect(
-            timeoutReports.filter((err) => err.message.includes("timed out after 40ms")),
-          ).toHaveLength(2);
+          expect(slowFrames).toHaveLength(2);
         } finally {
-          await hungMirrorer.dispose();
+          await slowMirrorer.dispose();
         }
 
         // Verify client spans record Success on caller 403 and Failure on server 500.

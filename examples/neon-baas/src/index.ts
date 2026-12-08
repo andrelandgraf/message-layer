@@ -32,6 +32,8 @@ const databaseName = decodeURIComponent(new URL(databaseUrl).pathname.slice(1)) 
 const pool = new Pool({
   connectionString: databaseUrl,
   max: 5,
+  connectionTimeoutMillis: 10_000,
+  query_timeout: 10_000,
 });
 
 attachDatabasePool(pool);

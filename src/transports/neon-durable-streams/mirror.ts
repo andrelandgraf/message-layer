@@ -9,6 +9,7 @@ import {
   Schedule,
   Schema,
   Semaphore,
+  Tracer,
 } from "effect";
 import type { DomainEvent } from "../../core/types.js";
 import { toTransportErrorMessage, truncateErrorBody } from "./errors.js";
@@ -23,7 +24,6 @@ const INTERNAL_ORIGIN = "http://message-layer.internal";
 const DEFAULT_RETRY_BASE_DELAY_MS = 100;
 const DEFAULT_RETRY_MAX_DELAY_MS = 5000;
 const DEFAULT_RETRY_WINDOW_MS = 30_000;
-const DEFAULT_ATTEMPT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_PRODUCER_CURSORS = 4096;
 const DEFAULT_MAX_PENDING_ACTIONS = 1024;
 const DEFAULT_MIRROR_CONCURRENCY = 2;
@@ -58,11 +58,10 @@ type MirrorDependencies = {
   readonly retryBaseDelayMs?: number;
   readonly retryMaxDelayMs?: number;
   readonly retryWindowMs?: number;
-  readonly attemptTimeoutMs?: number;
   readonly maxProducerCursors?: number;
   readonly maxPendingActions?: number;
   readonly maxConcurrency?: number;
-  readonly runtimeLayer?: Layer.Layer<never>;
+  readonly tracer?: Tracer.Tracer;
 };
 
 type MirrorRequestTarget = {
@@ -201,74 +200,74 @@ const appendOnce = async (attempt: AppendAttempt): Promise<MirrorResponseSummary
 };
 
 const runMirrorOperationEffect = (input: MirrorOperationInput): Effect.Effect<void> =>
-  Effect.gen(function* () {
-    const attemptTimeoutMs = input.deps.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
+  Effect.suspend(() => {
+    let failedAttempts = 0;
 
-    // Acquire a pool-concurrency permit per timed attempt so hung or sleeping retries never block healthy streams.
-    const response = yield* input.semaphore.withPermits(1)(
-      Effect.tryPromise({
-        try: async (signal) => input.execute(signal),
-        catch: (cause) =>
-          RetryableMirrorError.make({
-            message: toTransportErrorMessage(cause),
-            cause,
+    return Effect.gen(function* () {
+      // Acquire a pool-concurrency permit per attempt so sleeping retries release slots for healthy streams.
+      const response = yield* input.semaphore.withPermits(1)(
+        Effect.tryPromise({
+          try: async (signal) => input.execute(signal),
+          catch: (cause) =>
+            RetryableMirrorError.make({
+              message: toTransportErrorMessage(cause),
+              cause,
+            }),
+        }),
+      );
+
+      if (input.isSuccessStatus(response.status)) {
+        input.onSuccess?.();
+
+        return;
+      }
+
+      const message = formatUnexpectedStatus(
+        input.operation,
+        input.target.streamPath,
+        response.status,
+        response.body,
+      );
+
+      if (response.status >= 500) {
+        return yield* RetryableMirrorError.make({ message });
+      }
+
+      return yield* PermanentMirrorError.make({ message });
+    }).pipe(
+      Effect.tapError((err) => {
+        failedAttempts += 1;
+
+        return Effect.annotateCurrentSpan({
+          retry_attempts: failedAttempts,
+          last_error: err.message,
+        });
+      }),
+      Effect.retry({
+        schedule: buildRetrySchedule(input.deps),
+        while: Predicate.isTagged("RetryableMirrorError"),
+      }),
+      // Close the span before swallowing the error so permanently dropped events record a failed span.
+      Effect.withSpan(`neon_durable_streams.mirror_${input.operation}`, {
+        attributes: {
+          stream_id: input.target.streamId,
+          event_type: input.event.type,
+        },
+      }),
+      Effect.catchTags({
+        PermanentMirrorError: (err) =>
+          Effect.sync(() => {
+            input.onFailure?.();
+            reportFailure(input.deps, err.message);
           }),
-      }).pipe(
-        Effect.timeoutOrElse({
-          duration: Duration.millis(attemptTimeoutMs),
-          orElse: () =>
-            Effect.fail(
-              RetryableMirrorError.make({
-                message: `[neon-durable-streams] ${input.operation} ${input.target.streamPath} timed out after ${attemptTimeoutMs}ms`,
-              }),
-            ),
-        }),
-      ),
+        RetryableMirrorError: (err) =>
+          Effect.sync(() => {
+            input.onFailure?.();
+            reportFailure(input.deps, err.message, err.cause);
+          }),
+      }),
     );
-
-    if (input.isSuccessStatus(response.status)) {
-      input.onSuccess?.();
-
-      return;
-    }
-
-    const message = formatUnexpectedStatus(
-      input.operation,
-      input.target.streamPath,
-      response.status,
-      response.body,
-    );
-
-    if (response.status >= 500) {
-      return yield* RetryableMirrorError.make({ message });
-    }
-
-    return yield* PermanentMirrorError.make({ message });
-  }).pipe(
-    Effect.retry({
-      schedule: buildRetrySchedule(input.deps),
-      while: Predicate.isTagged("RetryableMirrorError"),
-    }),
-    // Close the span before swallowing the error so permanently dropped events record a failed span.
-    Effect.withSpan(`neon_durable_streams.mirror_${input.operation}`, {
-      attributes: {
-        stream_id: input.target.streamId,
-        event_type: input.event.type,
-      },
-    }),
-    Effect.catchTags({
-      PermanentMirrorError: (err) =>
-        Effect.sync(() => {
-          input.onFailure?.();
-          reportFailure(input.deps, err.message);
-        }),
-      RetryableMirrorError: (err) =>
-        Effect.sync(() => {
-          input.onFailure?.();
-          reportFailure(input.deps, err.message, err.cause);
-        }),
-    }),
-  );
+  });
 
 const runActionSafely = async (
   streamId: string,
@@ -362,7 +361,10 @@ const buildActionEffect = (
 };
 
 export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer => {
-  const runtime = ManagedRuntime.make(deps.runtimeLayer ?? Layer.empty);
+  const runtime = ManagedRuntime.make(
+    deps.tracer === undefined ? Layer.empty : Layer.succeed(Tracer.Tracer, deps.tracer),
+  );
+
   const producers = createProducerRegistry(deps.maxProducerCursors ?? DEFAULT_MAX_PRODUCER_CURSORS);
   const maxPendingActions = deps.maxPendingActions ?? DEFAULT_MAX_PENDING_ACTIONS;
   const semaphore = Semaphore.makeUnsafe(deps.maxConcurrency ?? DEFAULT_MIRROR_CONCURRENCY);

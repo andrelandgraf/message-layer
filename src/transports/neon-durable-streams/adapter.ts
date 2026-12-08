@@ -11,6 +11,7 @@ import type {
 } from "@neon/durable-streams";
 import { migrate } from "@neon/durable-streams/migrations";
 import { Effect } from "effect";
+import type { Tracer } from "effect";
 import type { Pool } from "pg";
 import { NotFoundError, PermissionError } from "../../core/errors.js";
 import type { MessageLayer } from "../../core/facade.js";
@@ -59,6 +60,7 @@ export type NeonDurableStreamsTransportOptions = {
   ) => AuthenticatePrincipalResult | Promise<AuthenticatePrincipalResult>;
   readonly logger?: (message: string) => void;
   readonly onError?: ServerOptions["onError"];
+  readonly tracer?: Tracer.Tracer;
 };
 
 export type NeonDurableStreamsHealth = {
@@ -239,6 +241,7 @@ export const createNeonDurableStreamsTransport = (
     server,
     internalRequests,
     basePath,
+    tracer: options.tracer,
     onFailure: (error) => {
       if (options.onError !== undefined) {
         options.onError(error);
