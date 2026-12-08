@@ -208,8 +208,10 @@ export const createNeonDurableStreamsTransport = (
 
   const internalRequests = new WeakMap<Request, string>();
 
+  const logger = options.logger ?? console.error;
+
   const defaultOnError: ServerOptions["onError"] = (error) => {
-    options.logger?.(`[neon-durable-streams] ${toTransportErrorMessage(error)}`);
+    logger(`[neon-durable-streams] ${toTransportErrorMessage(error)}`);
   };
 
   const server: DurableStreamsServer = createDurableStreams({
@@ -231,7 +233,7 @@ export const createNeonDurableStreamsTransport = (
     server,
     internalRequests,
     basePath,
-    logger: options.logger,
+    logger,
     reportError:
       options.onError === undefined
         ? undefined

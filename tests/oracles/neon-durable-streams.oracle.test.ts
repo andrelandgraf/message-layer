@@ -7,6 +7,7 @@ import { InProcessEventBus } from "../../src/event-bus.js";
 import { MessageLayer } from "../../src/service.js";
 import { createPostgresDatabaseFromPool } from "../../src/storage/postgres.js";
 import {
+  DurableStreamAccessDeniedError,
   DurableStreamTransportError,
   createNeonDurableStreamsClient,
   createNeonDurableStreamsTransport,
@@ -430,9 +431,11 @@ oracleProperty({
             if (Exit.isFailure(exit)) {
               const err = Cause.squash(exit.cause);
               const status =
-                err instanceof DurableStreamTransportError && err.status !== undefined
+                err instanceof DurableStreamAccessDeniedError
                   ? err.status
-                  : -1;
+                  : err instanceof DurableStreamTransportError && err.status !== undefined
+                    ? err.status
+                    : -1;
 
               observe("step", {
                 kind: "read",

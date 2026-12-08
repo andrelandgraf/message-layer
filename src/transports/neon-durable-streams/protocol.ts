@@ -114,7 +114,7 @@ export const decodeDomainEventFrames = (
   bodyText: string,
 ):
   | { readonly ok: true; readonly events: readonly DomainEvent[] }
-  | { readonly ok: false; readonly message: string } => {
+  | { readonly ok: false; readonly message: string; readonly failure: unknown } => {
   const trimmed = bodyText.trim();
 
   if (trimmed.length === 0) {
@@ -124,7 +124,11 @@ export const decodeDomainEventFrames = (
   const decoded = Schema.decodeResult(Schema.fromJsonString(DomainEventFrameArraySchema))(trimmed);
 
   if (Result.isFailure(decoded)) {
-    return { ok: false, message: formatSchemaError(decoded.failure) };
+    return {
+      ok: false,
+      message: formatSchemaError(decoded.failure),
+      failure: decoded.failure,
+    };
   }
 
   return { ok: true, events: decoded.success };

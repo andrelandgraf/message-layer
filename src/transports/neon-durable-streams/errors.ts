@@ -18,5 +18,24 @@ export class DurableStreamNotFoundError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+export class DurableStreamAccessDeniedError extends Schema.TaggedError<
+  DurableStreamAccessDeniedError,
+  { readonly brand: unique symbol }
+>()("DurableStreamAccessDeniedError", {
+  operation: Schema.String,
+  streamId: Schema.String,
+  status: Schema.Finite,
+  message: Schema.String,
+}) {}
+
+export class InvalidDurableStreamIdError extends Schema.TaggedError<
+  InvalidDurableStreamIdError,
+  { readonly brand: unique symbol }
+>()("InvalidDurableStreamIdError", {
+  operation: Schema.String,
+  streamId: Schema.String,
+  message: Schema.String,
+}) {}
+
 export const toTransportErrorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);

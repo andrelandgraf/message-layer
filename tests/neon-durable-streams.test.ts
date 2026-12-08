@@ -11,8 +11,10 @@ import { applyPluginsToApp, resolvePlugins } from "../src/plugins.js";
 import { MessageLayer } from "../src/service.js";
 import { createPostgresDatabaseFromPool } from "../src/storage/postgres.js";
 import {
+  DurableStreamAccessDeniedError,
   DurableStreamNotFoundError,
   DurableStreamTransportError,
+  InvalidDurableStreamIdError,
   createNeonDurableStreamsClient,
   createNeonDurableStreamsTransport,
   migrateNeonDurableStreams,
@@ -53,8 +55,8 @@ const principalHeaders = (principal: Principal): Readonly<Record<string, string>
   "x-principal": JSON.stringify(principal),
 });
 
-const expectTransportFailure = <A>(
-  exit: Exit.Exit<A, DurableStreamTransportError>,
+const expectTransportFailure = <A, E>(
+  exit: Exit.Exit<A, E>,
   expectedStatus?: number,
 ): DurableStreamTransportError => {
   expect(Exit.isFailure(exit)).toBe(true);
@@ -72,6 +74,52 @@ const expectTransportFailure = <A>(
   }
 
   expect(err.status).toBe(expectedStatus);
+
+  return err;
+};
+
+const expectAccessDenied = <A, E>(
+  exit: Exit.Exit<A, E>,
+  expectedStatus: number,
+): DurableStreamAccessDeniedError => {
+  expect(Exit.isFailure(exit)).toBe(true);
+
+  if (Exit.isSuccess(exit)) {
+    throw new Error("Expected failure exit");
+  }
+
+  const err = Cause.squash(exit.cause);
+
+  expect(err).toBeInstanceOf(DurableStreamAccessDeniedError);
+
+  if (!(err instanceof DurableStreamAccessDeniedError)) {
+    throw new Error("Expected DurableStreamAccessDeniedError");
+  }
+
+  expect(err.status).toBe(expectedStatus);
+
+  return err;
+};
+
+const expectInvalidStreamId = <A, E>(
+  exit: Exit.Exit<A, E>,
+  expectedOperation: string,
+): InvalidDurableStreamIdError => {
+  expect(Exit.isFailure(exit)).toBe(true);
+
+  if (Exit.isSuccess(exit)) {
+    throw new Error("Expected failure exit");
+  }
+
+  const err = Cause.squash(exit.cause);
+
+  expect(err).toBeInstanceOf(InvalidDurableStreamIdError);
+
+  if (!(err instanceof InvalidDurableStreamIdError)) {
+    throw new Error("Expected InvalidDurableStreamIdError");
+  }
+
+  expect(err.operation).toBe(expectedOperation);
 
   return err;
 };
@@ -365,7 +413,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       expect(threadHead.exists).toBe(true);
 
       // Nonexistent stream IDs return 403 (preventing private-channel enumeration).
-      expectTransportFailure(await Effect.runPromiseExit(aliceClient.head("ch_missing")), 403);
+      expectAccessDenied(await Effect.runPromiseExit(aliceClient.head("ch_missing")), 403);
 
       const replay = await Effect.runPromise(aliceClient.readEvents(pubCh));
 
@@ -387,7 +435,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         headers: principalHeaders(bobP),
       });
 
-      expectTransportFailure(await Effect.runPromiseExit(bobClient.readEvents(privCh)), 403);
+      expectAccessDenied(await Effect.runPromiseExit(bobClient.readEvents(privCh)), 403);
 
       const outsiderClient = createNeonDurableStreamsClient({
         baseUrl: "http://localhost",
@@ -395,7 +443,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         headers: principalHeaders(outsiderP),
       });
 
-      expectTransportFailure(await Effect.runPromiseExit(outsiderClient.readEvents(pubCh)), 403);
+      expectAccessDenied(await Effect.runPromiseExit(outsiderClient.readEvents(pubCh)), 403);
 
       // External writes are always denied (403) even for authorized channel members.
       for (const method of ["PUT", "POST", "DELETE"] as const) {
@@ -599,7 +647,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       // Once Bob is removed from the private channel, his reconnect is immediately rejected with 403.
       await service.removeChannelMember(alice, privCh, bobId);
-      expectTransportFailure(
+      expectAccessDenied(
         await Effect.runPromiseExit(
           bobClient.readEvents(privCh, { offset: afterLiveOffset ?? undefined }),
         ),
@@ -688,6 +736,20 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         return;
       }
 
+      if (req.url?.includes("denied-401")) {
+        res.statusCode = 401;
+        res.end("session expired");
+
+        return;
+      }
+
+      if (req.url?.includes("denied-403-empty")) {
+        res.statusCode = 403;
+        res.end();
+
+        return;
+      }
+
       if (req.url?.includes("missing-empty")) {
         res.statusCode = 404;
         res.end();
@@ -764,8 +826,25 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         baseUrl: `http://127.0.0.1:${closedPort}`,
       });
 
-      expectTransportFailure(await Effect.runPromiseExit(faultClient.readEvents("bad/id")), undefined);
-      expectTransportFailure(await Effect.runPromiseExit(faultClient.head("bad/id")), undefined);
+      expectInvalidStreamId(
+        await Effect.runPromiseExit(faultClient.readEvents("bad/id")),
+        "readEvents",
+      );
+      expectInvalidStreamId(await Effect.runPromiseExit(faultClient.head("bad/id")), "head");
+
+      const denied401 = expectAccessDenied(
+        await Effect.runPromiseExit(faultClient.readEvents("denied-401")),
+        401,
+      );
+
+      expect(denied401.message).toContain("session expired");
+
+      const denied403Empty = expectAccessDenied(
+        await Effect.runPromiseExit(faultClient.head("denied-403-empty")),
+        403,
+      );
+
+      expect(denied403Empty.message).toBe("head denied (403)");
 
       const caughtMissingBody = await Effect.runPromise(
         faultClient.readEvents("missing-with-body").pipe(
@@ -808,7 +887,12 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expectTransportFailure(await Effect.runPromiseExit(faultClient.readEvents("s1")), 500);
       expectTransportFailure(await Effect.runPromiseExit(faultClient.head("s1")), 500);
-      expectTransportFailure(await Effect.runPromiseExit(faultClient.readEvents("bad-json")), 200);
+      const badJsonErr = expectTransportFailure(
+        await Effect.runPromiseExit(faultClient.readEvents("bad-json")),
+        200,
+      );
+
+      expect(badJsonErr.cause).toBeDefined();
       expectTransportFailure(
         await Effect.runPromiseExit(faultClient.readEvents("aborted-body")),
         500,
@@ -856,7 +940,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       streamSeq: null,
       createdAt: "2026-12-07T00:00:00.000Z",
     });
-    await brokenTransport.close();
+    await brokenTransport.close({ deadlineMs: 150 });
 
     expect(brokenLogs.length).toBeGreaterThanOrEqual(2);
     expect(new DurableStreamTransportError({ operation: "test", message: "m" })._tag).toBe(
@@ -1250,19 +1334,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(afterRecovery.events.map((e) => e.streamSeq)).toEqual([2, 3]);
 
-      // Recreate failure after 404: remove active stream out-of-band, block new stream inserts in Postgres, then mirror.
-      await pool.query("UPDATE ds_http_rec.paths SET active_stream_id = NULL WHERE path = $1", [
-        `streams/${channelId}`,
-      ]);
-      await pool.query(
-        "ALTER TABLE ds_http_rec.streams ADD CONSTRAINT block_recreate CHECK (false) NOT VALID",
-      );
-      await bus.publish({ ...event1, streamSeq: 4 });
-      await transport.flush();
-      expect(logs.some((line) => line.includes("append streams/"))).toBe(true);
-
       // Queue error isolation when an event payload cannot be serialized (e.g. BigInt): logs and does not poison subsequent events.
-      await pool.query("ALTER TABLE ds_http_rec.streams DROP CONSTRAINT block_recreate");
       await bus.publish({
         ...event1,
         payload: { nonSerializable: BigInt(1) },
@@ -1273,10 +1345,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       await bus.publish({ ...event1, streamSeq: 6 });
       await transport.flush();
-      await pool.query("DROP SCHEMA ds_http_rec CASCADE");
-      await bus.publish({ ...event1, streamSeq: 7 });
-      await transport.flush();
-      expect(logs.some((line) => line.includes("append streams/"))).toBe(true);
     } finally {
       await new Promise<void>((resolve) => httpServer.close(() => resolve()));
       await transport.close();
@@ -1308,13 +1376,15 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       const alice = makePrincipal(orgId, aliceId);
       const ch = await service.createChannel(alice, "retry-ch", "public");
 
-      await transportWithOnError.flush();
+      await transportWithOnError.close({ deadlineMs: 150 });
       expect(reportedErrors.length).toBeGreaterThan(0);
 
       let postAttempts = 0;
+      let deleteAttempts = 0;
       let skippedAfterTimeoutHits = 0;
       const seenProducerIds = new Set<string>();
       const permanentReports: Error[] = [];
+      const mirrorLogs: string[] = [];
       let releaseSlowDelete!: () => void;
       const slowDeleteGate = new Promise<void>((resolve) => {
         releaseSlowDelete = resolve;
@@ -1334,6 +1404,55 @@ describe("neon-durable-streams transport adapter and plugin", () => {
             res.statusCode = 204;
             res.end();
           });
+
+          return;
+        }
+
+        if (req.method === "DELETE" && req.url?.includes("delete-transient-5xx")) {
+          deleteAttempts += 1;
+
+          if (deleteAttempts === 1) {
+            req.socket.destroy();
+
+            return;
+          }
+
+          if (deleteAttempts === 2) {
+            res.statusCode = 503;
+            res.end("delete pool busy");
+
+            return;
+          }
+
+          res.statusCode = 204;
+          res.end();
+
+          return;
+        }
+
+        if (req.method === "DELETE" && req.url?.includes("delete-always-drops")) {
+          req.socket.destroy();
+
+          return;
+        }
+
+        if (req.method === "DELETE" && req.url?.includes("delete-perm-400")) {
+          res.statusCode = 400;
+          res.end();
+
+          return;
+        }
+
+        if (req.url?.includes("recreate-fails-400")) {
+          if (req.method === "POST") {
+            res.statusCode = 404;
+            res.end();
+
+            return;
+          }
+
+          res.statusCode = 400;
+          res.end("recreate denied");
 
           return;
         }
@@ -1373,7 +1492,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
         if (req.method === "POST" && req.url?.includes("perm-400")) {
           res.statusCode = 400;
-          res.end("bad payload");
+          res.end(`bad payload ${"x".repeat(300)}`);
 
           return;
         }
@@ -1407,11 +1526,16 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         server: forwardServer,
         internalRequests: new WeakMap(),
         basePath: "/v1/stream",
+        logger: (line) => {
+          mirrorLogs.push(line);
+        },
         reportError: (err) => {
           permanentReports.push(err);
         },
         maxRetries: 2,
         retryBaseDelayMs: 5,
+        retryMaxDelayMs: 10,
+        retryWindowMs: 500,
         maxProducerCursors: 2,
       });
 
@@ -1437,20 +1561,56 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           createdAt: "2026-12-07T00:00:00.000Z",
         });
 
-        expect(permanentReports.some((err) => err.message.includes("unexpected status 400"))).toBe(
-          true,
+        const perm400Report = permanentReports.find((err) =>
+          err.message.includes("unexpected status 400"),
         );
+
+        expect(perm400Report?.message).toContain("bad payload");
+        expect(perm400Report?.message.endsWith("...")).toBe(true);
 
         await mirrorer.enqueueMirror({
           type: "message.appended",
           payload: { n: 3 },
           orgId,
-          streamId: "always-drops",
+          streamId: "recreate-fails-400",
           streamSeq: 3,
           createdAt: "2026-12-07T00:00:00.000Z",
         });
 
+        expect(
+          permanentReports.some((err) => err.message.includes("recreate denied")),
+        ).toBe(true);
+
+        await mirrorer.enqueueMirror({
+          type: "message.appended",
+          payload: { n: 4 },
+          orgId,
+          streamId: "always-drops",
+          streamSeq: 4,
+          createdAt: "2026-12-07T00:00:00.000Z",
+        });
+
         expect(permanentReports.some((err) => err.cause !== undefined)).toBe(true);
+
+        await mirrorer.enqueueMirror({
+          type: "audit.logged",
+          payload: {
+            kind: "channel.deleted",
+            channelId: "delete-transient-5xx",
+            threadIds: ["delete-perm-400", "delete-always-drops"],
+          },
+          orgId,
+          streamId: null,
+          streamSeq: null,
+          createdAt: "2026-12-07T00:00:00.000Z",
+        });
+
+        expect(deleteAttempts).toBe(3);
+        expect(
+          permanentReports.some((err) =>
+            err.message.endsWith("delete streams/delete-perm-400 returned unexpected status 400"),
+          ),
+        ).toBe(true);
 
         const pendingDelete = mirrorer.enqueueMirror({
           type: "audit.logged",
@@ -1487,42 +1647,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         await Promise.all([pendingDelete, queuedBehindSlow]);
         expect(skippedAfterTimeoutHits).toBe(0);
         expect(await mirrorer.flush(500)).toBe(true);
-
-        const originalConsoleError = console.error;
-        const fallbackErrors: unknown[] = [];
-
-        console.error = (...args: unknown[]) => {
-          fallbackErrors.push(args.join(" "));
-        };
-
-        try {
-          const silentMirrorer = createStreamMirrorer({
-            server: forwardServer,
-            internalRequests: new WeakMap(),
-            basePath: "/v1/stream",
-            maxRetries: 0,
-            retryBaseDelayMs: 1,
-          });
-
-          try {
-            await silentMirrorer.enqueueMirror({
-              type: "message.appended",
-              payload: { n: 4 },
-              orgId,
-              streamId: "perm-400",
-              streamSeq: 4,
-              createdAt: "2026-12-07T00:00:00.000Z",
-            });
-          } finally {
-            await silentMirrorer.dispose();
-          }
-
-          expect(fallbackErrors.some((line) => String(line).includes("unexpected status 400"))).toBe(
-            true,
-          );
-        } finally {
-          console.error = originalConsoleError;
-        }
+        expect(mirrorLogs.length).toBeGreaterThan(0);
       } finally {
         await mirrorer.dispose();
         await new Promise<void>((resolve) => mirrorFaultServer.close(() => resolve()));

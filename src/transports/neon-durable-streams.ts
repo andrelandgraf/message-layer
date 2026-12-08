@@ -1,6 +1,8 @@
 export {
+  DurableStreamAccessDeniedError,
   DurableStreamNotFoundError,
   DurableStreamTransportError,
+  InvalidDurableStreamIdError,
 } from "./neon-durable-streams/errors.js";
 
 export {
