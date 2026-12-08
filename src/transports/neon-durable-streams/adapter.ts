@@ -260,11 +260,19 @@ export const createNeonDurableStreamsTransport = (
 
       unsubscribe?.();
 
+      const startedAt = Date.now();
+      const deadlineMs = closeOptions?.deadlineMs;
+
       try {
-        await mirrorer.flush(closeOptions?.deadlineMs);
+        await mirrorer.flush(deadlineMs);
       } finally {
+        const remainingCloseOptions =
+          deadlineMs === undefined
+            ? undefined
+            : { deadlineMs: Math.max(0, deadlineMs - (Date.now() - startedAt)) };
+
         try {
-          await server.close(closeOptions);
+          await server.close(remainingCloseOptions);
         } finally {
           await mirrorer.dispose();
         }

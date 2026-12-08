@@ -675,6 +675,11 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       /valid absolute baseUrl/u,
     );
 
+    let resolveSlowBodyClosed!: () => void;
+    const slowBodyClosed = new Promise<void>((resolve) => {
+      resolveSlowBodyClosed = resolve;
+    });
+
     const faultServer = createHttpServer((req, res) => {
       if (req.url?.includes("missing-with-body")) {
         res.statusCode = 404;
@@ -710,7 +715,10 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           res.end("]");
         }, 5_000);
 
-        req.on("close", () => clearTimeout(timer));
+        req.on("close", () => {
+          clearTimeout(timer);
+          resolveSlowBodyClosed();
+        });
 
         return;
       }
@@ -788,6 +796,15 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       );
 
       expect(Exit.isFailure(timedOutBody)).toBe(true);
+
+      const serverObservedClose = await Promise.race([
+        slowBodyClosed.then(() => true),
+        new Promise<boolean>((resolve) => {
+          setTimeout(() => resolve(false), 500);
+        }),
+      ]);
+
+      expect(serverObservedClose).toBe(true);
 
       expectTransportFailure(await Effect.runPromiseExit(faultClient.readEvents("s1")), 500);
       expectTransportFailure(await Effect.runPromiseExit(faultClient.head("s1")), 500);
@@ -1295,6 +1312,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       expect(reportedErrors.length).toBeGreaterThan(0);
 
       let postAttempts = 0;
+      let skippedAfterTimeoutHits = 0;
       const seenProducerIds = new Set<string>();
       const permanentReports: Error[] = [];
       let releaseSlowDelete!: () => void;
@@ -1303,6 +1321,14 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       });
 
       const mirrorFaultServer = createHttpServer((req, res) => {
+        if (req.url?.includes("skipped-after-timeout")) {
+          skippedAfterTimeoutHits += 1;
+          res.statusCode = 204;
+          res.end();
+
+          return;
+        }
+
         if (req.method === "DELETE" && req.url?.includes("slow-stream")) {
           void slowDeleteGate.then(() => {
             res.statusCode = 204;
@@ -1386,6 +1412,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         },
         maxRetries: 2,
         retryBaseDelayMs: 5,
+        maxProducerCursors: 2,
       });
 
       try {
@@ -1427,10 +1454,23 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
         const pendingDelete = mirrorer.enqueueMirror({
           type: "audit.logged",
-          payload: { kind: "channel.deleted", channelId: "slow-stream" },
+          payload: {
+            kind: "channel.deleted",
+            channelId: "slow-stream",
+            threadIds: ["skipped-after-timeout"],
+          },
           orgId,
           streamId: null,
           streamSeq: null,
+          createdAt: "2026-12-07T00:00:00.000Z",
+        });
+
+        const queuedBehindSlow = mirrorer.enqueueMirror({
+          type: "message.appended",
+          payload: { n: 99 },
+          orgId,
+          streamId: "slow-stream",
+          streamSeq: 99,
           createdAt: "2026-12-07T00:00:00.000Z",
         });
 
@@ -1444,7 +1484,8 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         ).toBe(true);
 
         releaseSlowDelete();
-        await pendingDelete;
+        await Promise.all([pendingDelete, queuedBehindSlow]);
+        expect(skippedAfterTimeoutHits).toBe(0);
         expect(await mirrorer.flush(500)).toBe(true);
 
         const originalConsoleError = console.error;

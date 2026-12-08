@@ -11,6 +11,7 @@ export const INTERNAL_MIRROR_SUBJECT = "__message_layer_internal_mirror__";
 const INTERNAL_ORIGIN = "http://message-layer.internal";
 const DEFAULT_MAX_RETRIES = 2;
 const DEFAULT_RETRY_BASE_DELAY_MS = 25;
+const DEFAULT_MAX_PRODUCER_CURSORS = 4096;
 
 class RetryableMirrorError extends Schema.TaggedError<
   RetryableMirrorError,
@@ -42,12 +43,25 @@ type MirrorDependencies = {
   readonly reportError?: (error: Error) => void;
   readonly maxRetries?: number;
   readonly retryBaseDelayMs?: number;
+  readonly maxProducerCursors?: number;
 };
 
 type MirrorRequestTarget = {
+  readonly queueKey: string;
   readonly streamPath: string;
   readonly url: string;
   readonly orgId: string;
+};
+
+type ProducerCursor = {
+  epoch: number;
+  seq: number;
+};
+
+type ProducerContext = {
+  readonly producerId: string;
+  readonly cursor: ProducerCursor;
+  readonly advanceEpoch: () => void;
 };
 
 const reportFailure = (deps: MirrorDependencies, message: string, cause?: unknown): void => {
@@ -108,15 +122,15 @@ const postEventFrame = async (
   deps: MirrorDependencies,
   target: MirrorRequestTarget,
   body: string,
-  producerId: string,
+  producer: ProducerContext,
 ): Promise<Response> => {
   const request = createInternalRequest(deps, target.orgId, target.url, {
     method: "POST",
     headers: {
       "content-type": "application/json",
-      "producer-id": producerId,
-      "producer-epoch": "0",
-      "producer-seq": "0",
+      "producer-id": producer.producerId,
+      "producer-epoch": String(producer.cursor.epoch),
+      "producer-seq": String(producer.cursor.seq),
     },
     body,
   });
@@ -128,9 +142,9 @@ const appendOnce = async (
   deps: MirrorDependencies,
   target: MirrorRequestTarget,
   body: string,
-  producerId: string,
+  producer: ProducerContext,
 ): Promise<Response> => {
-  const first = await postEventFrame(deps, target, body, producerId);
+  const first = await postEventFrame(deps, target, body, producer);
 
   if (first.status !== 404) {
     return first;
@@ -142,18 +156,21 @@ const appendOnce = async (
     return created;
   }
 
-  return postEventFrame(deps, target, body, producerId);
+  // Fresh stream has no producer state; start a clean epoch at seq 0 so the first append is accepted.
+  producer.advanceEpoch();
+
+  return postEventFrame(deps, target, body, producer);
 };
 
 const attemptAppendEffect = (
   deps: MirrorDependencies,
   target: MirrorRequestTarget,
   body: string,
-  producerId: string,
+  producer: ProducerContext,
 ): Effect.Effect<void, RetryableMirrorError | PermanentMirrorError> =>
   Effect.gen(function* () {
     const response = yield* Effect.tryPromise({
-      try: async () => appendOnce(deps, target, body, producerId),
+      try: async () => appendOnce(deps, target, body, producer),
       catch: (cause) =>
         RetryableMirrorError.make({
           message: toTransportErrorMessage(cause),
@@ -162,6 +179,8 @@ const attemptAppendEffect = (
     });
 
     if (response.status === 200 || response.status === 204) {
+      producer.cursor.seq += 1;
+
       return;
     }
 
@@ -178,15 +197,13 @@ const mirrorAppendEffect = (
   deps: MirrorDependencies,
   target: MirrorRequestTarget,
   event: DomainEvent,
+  producer: ProducerContext,
 ): Effect.Effect<void> => {
   const body = JSON.stringify(event);
-  // One unique Producer-Id per mirrored event with epoch=0, seq=0 makes retries idempotent
-  // even when streamSeq is null (e.g. channel.created) or across restarts.
-  const producerId = `ml-mirror-${randomUUID()}`;
   const maxRetries = deps.maxRetries ?? DEFAULT_MAX_RETRIES;
   const baseDelayMs = deps.retryBaseDelayMs ?? DEFAULT_RETRY_BASE_DELAY_MS;
 
-  return attemptAppendEffect(deps, target, body, producerId).pipe(
+  return attemptAppendEffect(deps, target, body, producer).pipe(
     Effect.retry({
       times: maxRetries,
       schedule: Schedule.exponential(Duration.millis(baseDelayMs)),
@@ -195,10 +212,13 @@ const mirrorAppendEffect = (
     Effect.catchTags({
       PermanentMirrorError: (err) =>
         Effect.sync(() => {
+          producer.advanceEpoch();
           reportFailure(deps, err.message);
         }),
       RetryableMirrorError: (err) =>
         Effect.sync(() => {
+          // Outcome of the exhausted attempt is unknown; bump epoch so the next event cannot collide.
+          producer.advanceEpoch();
           reportFailure(deps, err.message, err.cause);
         }),
     }),
@@ -221,31 +241,104 @@ const runActionSafely = async (
   }
 };
 
+const createProducerRegistry = (maxEntries: number) => {
+  // One stable Producer-Id per mirrorer keeps Postgres producer rows bounded to one per (stream, process).
+  const producerId = `ml-mirror-${randomUUID()}`;
+  const cursors = new Map<string, ProducerCursor>();
+  let nextEpoch = 1;
+
+  return {
+    get: (queueKey: string): ProducerContext => {
+      let cursor = cursors.get(queueKey);
+
+      if (cursor === undefined) {
+        if (cursors.size >= maxEntries) {
+          for (const oldestKey of cursors.keys()) {
+            cursors.delete(oldestKey);
+            break;
+          }
+        }
+
+        cursor = { epoch: nextEpoch, seq: 0 };
+        nextEpoch += 1;
+        cursors.set(queueKey, cursor);
+      }
+
+      const activeCursor = cursor;
+
+      return {
+        producerId,
+        cursor: activeCursor,
+        advanceEpoch: () => {
+          activeCursor.epoch = nextEpoch;
+          activeCursor.seq = 0;
+          nextEpoch += 1;
+        },
+      };
+    },
+    delete: (queueKey: string): void => {
+      cursors.delete(queueKey);
+    },
+  };
+};
+
+const awaitDrain = (
+  inFlightMirrors: ReadonlySet<Promise<void>>,
+  streamQueues: ReadonlyMap<string, Promise<void>>,
+  deadlineMs: number | undefined,
+): Effect.Effect<boolean> => {
+  const drain = Effect.promise(async () => {
+    await Promise.all([...inFlightMirrors, ...streamQueues.values()]);
+  });
+
+  if (deadlineMs === undefined) {
+    return drain.pipe(Effect.as(true));
+  }
+
+  return drain.pipe(
+    Effect.timeoutOption(Duration.millis(deadlineMs)),
+    Effect.map((result) => Option.isSome(result)),
+  );
+};
+
 export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer => {
   const runtime = ManagedRuntime.make(Layer.empty);
+  const producers = createProducerRegistry(deps.maxProducerCursors ?? DEFAULT_MAX_PRODUCER_CURSORS);
   const streamQueues = new Map<string, Promise<void>>();
   const inFlightMirrors = new Set<Promise<void>>();
   let closed = false;
+  let abandoned = false;
 
   const executeMirrorAction = async (action: MirrorAction, event: DomainEvent): Promise<void> => {
+    if (abandoned) {
+      return;
+    }
+
     const streamPath = toDurableStreamPath(action.streamId);
+    const queueKey = `${event.orgId}:${action.streamId}`;
 
     const target: MirrorRequestTarget = {
+      queueKey,
       streamPath,
       url: `${INTERNAL_ORIGIN}${deps.basePath}/${streamPath}`,
       orgId: event.orgId,
     };
 
     if (action.kind === "delete") {
+      producers.delete(queueKey);
       await mirrorDeleteStream(deps, target);
 
       return;
     }
 
-    await runtime.runPromise(mirrorAppendEffect(deps, target, event));
+    await runtime.runPromise(mirrorAppendEffect(deps, target, event, producers.get(queueKey)));
   };
 
   const enqueueAction = async (action: MirrorAction, event: DomainEvent): Promise<void> => {
+    if (abandoned) {
+      return;
+    }
+
     const queueKey = `${event.orgId}:${action.streamId}`;
     const previous = streamQueues.get(queueKey) ?? Promise.resolve();
 
@@ -287,30 +380,19 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
   return {
     enqueueMirror,
     flush: async (deadlineMs?: number) => {
-      const drain = Effect.promise(async () => {
-        await Promise.all([...inFlightMirrors, ...streamQueues.values()]);
-      });
-
-      if (deadlineMs === undefined) {
-        await runtime.runPromise(drain);
-
-        return true;
-      }
-
-      const result = await runtime.runPromise(
-        drain.pipe(Effect.timeoutOption(Duration.millis(deadlineMs))),
+      const drained = await runtime.runPromise(
+        awaitDrain(inFlightMirrors, streamQueues, deadlineMs),
       );
 
-      if (Option.isNone(result)) {
+      if (!drained) {
+        abandoned = true;
         reportFailure(
           deps,
-          `[neon-durable-streams] mirror flush exceeded ${deadlineMs}ms deadline with ${streamQueues.size} pending stream(s)`,
+          `[neon-durable-streams] mirror flush exceeded ${deadlineMs}ms deadline; abandoning ${streamQueues.size} pending stream(s)`,
         );
-
-        return false;
       }
 
-      return true;
+      return drained;
     },
     markClosed: () => {
       const alreadyClosed = closed;
@@ -320,6 +402,7 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
       return alreadyClosed;
     },
     dispose: async () => {
+      abandoned = true;
       await runtime.dispose();
     },
   };

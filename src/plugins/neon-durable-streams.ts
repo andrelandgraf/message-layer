@@ -161,7 +161,7 @@ export const neonDurableStreamsPlugin = (
 
       try {
         if (currentTransport !== null) {
-          await currentTransport.close();
+          await currentTransport.close({ deadlineMs: 4000 });
         }
       } finally {
         if (currentPool !== null) {
