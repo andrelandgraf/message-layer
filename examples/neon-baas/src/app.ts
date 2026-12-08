@@ -103,19 +103,19 @@ const constantTimeBearerEquals = (expected: string, headerValue: string | null):
   return timingSafeEqual(expectedBuf, actualBuf);
 };
 
+const FallbackPrincipalSchema = Schema.Struct({
+  actorId: Schema.NonEmptyString,
+  orgId: Schema.NonEmptyString,
+  scopes: Schema.Array(Schema.String),
+  provider: Schema.optional(Schema.NonEmptyString),
+});
+
 const parseFallbackPrincipal = (request: Request): Principal | null => {
   const raw = request.headers.get("x-principal");
 
   if (raw === null || raw.trim().length === 0) {
     return null;
   }
-
-  const FallbackPrincipalSchema = Schema.Struct({
-    actorId: Schema.String,
-    orgId: Schema.String,
-    scopes: Schema.Array(Schema.String),
-    provider: Schema.optional(Schema.String),
-  });
 
   const decoded = Schema.decodeResult(Schema.fromJsonString(FallbackPrincipalSchema))(raw);
 

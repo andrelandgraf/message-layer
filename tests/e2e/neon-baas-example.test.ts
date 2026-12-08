@@ -382,4 +382,76 @@ describe("e2e: examples/neon-baas full stack", () => {
       await pgServer.close();
     }
   });
+
+  it("rejects malformed x-principal fallback headers with 401 on stream routes", async () => {
+    const pgServer = await startLocalPostgresServer();
+    const pool = new Pool({ connectionString: pgServer.connectionString, max: 2 });
+    const artifactsDir = mkdtempSync(join(tmpdir(), "ml-neon-baas-fallback-"));
+    const app = await createNeonBaasApp({
+      pool,
+      databaseName: "neondb",
+      durableStreamsSchema: "ds_baas_fallback",
+      environmentId: "br-e2e-fallback",
+      localArtifactsDir: artifactsDir,
+      allowHeaderPrincipalFallback: true,
+    });
+
+    try {
+      const orgId = await app.service.createOrg("Fallback Org");
+      const aliceId = await app.service.createActor(orgId, "human", "Alice");
+      const alicePrincipal = {
+        actorId: aliceId,
+        orgId,
+        scopes: ["channel:create", "stream:read"],
+        provider: "header",
+      };
+      const channelId = await app.service.createChannel(alicePrincipal, "public-room", "public");
+
+      await app.transport.flush();
+
+      const emptyProviderRes = await app.fetch(
+        new Request(`http://neon.local/v1/stream/streams/${channelId}?offset=-1`, {
+          headers: {
+            "x-principal": JSON.stringify({
+              actorId: aliceId,
+              orgId,
+              scopes: [],
+              provider: "",
+            }),
+          },
+        }),
+      );
+
+      expect(emptyProviderRes.status).toBe(401);
+
+      const emptyActorRes = await app.fetch(
+        new Request(`http://neon.local/v1/stream/streams/${channelId}?offset=-1`, {
+          headers: {
+            "x-principal": JSON.stringify({ actorId: "", orgId, scopes: [] }),
+          },
+        }),
+      );
+
+      expect(emptyActorRes.status).toBe(401);
+
+      const validRes = await app.fetch(
+        new Request(`http://neon.local/v1/stream/streams/${channelId}?offset=-1`, {
+          headers: {
+            "x-principal": JSON.stringify({
+              actorId: aliceId,
+              orgId,
+              scopes: ["stream:read"],
+            }),
+          },
+        }),
+      );
+
+      expect(validRes.status).toBe(200);
+    } finally {
+      await app.close();
+      await pool.end();
+      rmSync(artifactsDir, { recursive: true, force: true });
+      await pgServer.close();
+    }
+  });
 });
