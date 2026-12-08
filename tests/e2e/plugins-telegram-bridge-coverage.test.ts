@@ -282,6 +282,17 @@ describe("Wave 4C-2: telegram-bridge 100% coverage", () => {
       ).status,
     ).toBe(400);
 
+    const missingChannelRes = await fetch(`${base}/setups`, {
+      method: "POST",
+      headers: { "x-principal": JSON.stringify(manager) },
+      body: JSON.stringify({ humanActorId: human1Id, channelId: "nonexistent-channel", botToken: "123456:ABCDEFGH" }),
+    });
+    expect(missingChannelRes.status).toBe(404);
+    expect(await missingChannelRes.json()).toEqual({
+      error: "channel not found: nonexistent-channel",
+      code: "NOT_FOUND",
+    });
+
     // setWebhook failure during createSetupRecord marks status='error' and returns 400
     apiMode = "fail-setwebhook";
     expect(

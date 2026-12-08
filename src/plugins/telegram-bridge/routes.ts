@@ -3,7 +3,7 @@ import { Result } from "effect";
 import type { HttpRouteContext } from "../../http/app.js";
 import { parsePrincipalHeader } from "../../http/helpers.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
-import { PermissionError, ValidationError } from "../../types.js";
+import { NotFoundError, PermissionError, ValidationError } from "../../types.js";
 import type { Principal } from "../../types.js";
 import { decodeSqlRows } from "../sql-decode.js";
 import {
@@ -59,6 +59,10 @@ const withTelegramPrincipal = async (
   } catch (error) {
     if (error instanceof PermissionError) {
       return Response.json({ error: error.message, code: "PERMISSION_DENIED" }, { status: 403 });
+    }
+
+    if (error instanceof NotFoundError) {
+      return Response.json({ error: error.message, code: "NOT_FOUND" }, { status: 404 });
     }
 
     if (error instanceof ValidationError) {
