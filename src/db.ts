@@ -194,6 +194,9 @@ CREATE TABLE IF NOT EXISTS registered_commands (
   FOREIGN KEY (owner_actor_id) REFERENCES actors(id)
 );
 
+ALTER TABLE registered_commands
+  DROP CONSTRAINT IF EXISTS registered_commands_org_id_channel_id_owner_actor_id_name_key;
+
 CREATE UNIQUE INDEX IF NOT EXISTS idx_registered_commands_active_unique
   ON registered_commands(org_id, COALESCE(channel_id, ''), owner_actor_id, name)
   WHERE status IN ('pending', 'active');
@@ -239,7 +242,6 @@ function rewritePositionalParams(sql: string): string {
 
 class PgliteClient implements SqlDatabase {
   readonly adapter: SqlAdapter = "pglite";
-  private txTail: Promise<void> = Promise.resolve();
 
   constructor(private readonly db: PGlite) {}
 
@@ -252,39 +254,23 @@ class PgliteClient implements SqlDatabase {
   }
 
   async tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
-    // PGlite uses a single embedded connection; serialize transactions so
-    // concurrent callers cannot interleave BEGIN / COMMIT / ROLLBACK.
-    const prev = this.txTail;
-    let release!: () => void;
-    this.txTail = new Promise<void>((resolve) => {
-      release = resolve;
+    // Delegate to PGlite's built-in exclusive transaction lock so both
+    // concurrent transactions and standalone queries are properly isolated.
+    return this.db.transaction(async (pgTx) => {
+      const txClient: DbClient = {
+        query: async <R extends QueryResultRow = QueryResultRow>(
+          sql: string,
+          params: SqlValue[] = [],
+        ) => {
+          const result = await pgTx.query<R>(
+            rewritePositionalParams(sql),
+            params,
+          );
+          return { rows: result.rows ?? [] };
+        },
+      };
+      return fn(txClient);
     });
-    await prev;
-    try {
-      await this.db.exec("BEGIN");
-      try {
-        const txClient: DbClient = {
-          query: async <R extends QueryResultRow = QueryResultRow>(
-            sql: string,
-            params: SqlValue[] = [],
-          ) => {
-            const result = await this.db.query<R>(
-              rewritePositionalParams(sql),
-              params,
-            );
-            return { rows: result.rows ?? [] };
-          },
-        };
-        const output = await fn(txClient);
-        await this.db.exec("COMMIT");
-        return output;
-      } catch (error) {
-        await this.db.exec("ROLLBACK");
-        throw error;
-      }
-    } finally {
-      release();
-    }
   }
 
   async close(): Promise<void> {

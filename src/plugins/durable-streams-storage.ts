@@ -60,8 +60,8 @@ const SCHEMA_SQL = [
     created_at    TEXT NOT NULL,
     updated_at    TEXT NOT NULL,
     closed_at     TEXT,
-    FOREIGN KEY (org_id) REFERENCES organizations(id),
-    FOREIGN KEY (actor_id) REFERENCES actors(id)
+    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+    FOREIGN KEY (actor_id) REFERENCES actors(id) ON DELETE CASCADE
   )`,
   "CREATE INDEX IF NOT EXISTS idx_dss_streams_org_actor ON dss_streams(org_id, actor_id, created_at)",
   "CREATE INDEX IF NOT EXISTS idx_dss_streams_org_target ON dss_streams(org_id, target_stream_id)",

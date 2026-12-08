@@ -426,23 +426,12 @@ export function createApp(service: MessageLayerService): Hono {
     const auth = authed(c);
     if ("response" in auth) return auth.response;
     try {
-      await service.assertPrincipalInOrg(auth.principal);
       const actorId = c.req.query("actorId") ?? auth.principal.actorId;
-      if (actorId !== auth.principal.actorId) {
-        const canInspect = await service.hasOrgGrant(auth.principal, "grant:create");
-        if (!canInspect) {
-          throw new PermissionError("missing grant:create", {
-            capability: "grant:create",
-            resourceType: "org",
-            resourceId: auth.principal.orgId,
-          });
-        }
-      }
       const capability = c.req.query("capability");
       if (!capability) {
         return c.json({ error: "capability query param required", code: "VALIDATION" }, 400);
       }
-      const hasGrant = await service.checkGrant(auth.principal.orgId, actorId, capability);
+      const hasGrant = await service.checkGrantForPrincipal(auth.principal, actorId, capability);
       return c.json({ hasGrant });
     } catch (e) {
       return handleError(c, e);
@@ -471,18 +460,8 @@ export function createApp(service: MessageLayerService): Hono {
     const auth = authed(c);
     if ("response" in auth) return auth.response;
     try {
-      await service.assertPrincipalInOrg(auth.principal);
-      const canInspectAll = await service.hasOrgGrant(auth.principal, "grant:create");
-      const requestedActorId = c.req.query("actorId") ?? undefined;
-      if (!canInspectAll && requestedActorId && requestedActorId !== auth.principal.actorId) {
-        throw new PermissionError("cannot list permission requests for another actor", {
-          capability: "grant:create",
-          resourceType: "org",
-          resourceId: auth.principal.orgId,
-        });
-      }
-      const actorId = canInspectAll ? requestedActorId : auth.principal.actorId;
-      const requests = await service.listOpenPermissionRequests(auth.principal.orgId, actorId);
+      const actorId = c.req.query("actorId") ?? undefined;
+      const requests = await service.listOpenPermissionRequests(auth.principal, actorId);
       return c.json({ requests });
     } catch (e) {
       return handleError(c, e);
@@ -493,20 +472,9 @@ export function createApp(service: MessageLayerService): Hono {
     const auth = authed(c);
     if ("response" in auth) return auth.response;
     try {
-      await service.assertPrincipalInOrg(auth.principal);
-      const request = await service.getPermissionRequest(auth.principal.orgId, c.req.param("requestId"));
+      const request = await service.getPermissionRequest(auth.principal, c.req.param("requestId"));
       if (!request) {
         return c.json({ error: `permission request not found: ${c.req.param("requestId")}`, code: "NOT_FOUND" }, 404);
-      }
-      if (request.actorId !== auth.principal.actorId) {
-        const canInspectAll = await service.hasOrgGrant(auth.principal, "grant:create");
-        if (!canInspectAll) {
-          throw new PermissionError("cannot read another actor's permission request", {
-            capability: "grant:create",
-            resourceType: "org",
-            resourceId: auth.principal.orgId,
-          });
-        }
       }
       return c.json({ request });
     } catch (e) {
@@ -591,7 +559,6 @@ export function createApp(service: MessageLayerService): Hono {
         throw new ValidationError("contentBase64 is not valid base64");
       }
       const content = Buffer.from(cleanedBase64, "base64");
-      if (content.byteLength === 0) throw new ValidationError("contentBase64 decoded to zero bytes");
       const record = await service.registerArtifact(auth.principal, {
         streamId: body.streamId,
         streamType: body.streamType,

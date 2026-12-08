@@ -22,20 +22,26 @@ type AuthStepObs =
   | { step: number; kind: "openAndConcurrentResolve"; successes: number; grantsCreated: number };
 
 const authStepArb: fc.Arbitrary<AuthStep> = fc.oneof(
-  fc.record({
-    kind: fc.constant("grant" as const),
-    grantee: fc.constantFrom("agentA" as const, "agentB" as const),
-    maxUses: fc.constantFrom(null, 1, 2),
-    expiryOffsetSec: fc.constantFrom(null, -60, 3600),
-    tzFormat: fc.constantFrom("Z" as const, "+02:00" as const),
-  }),
-  fc.record({
-    kind: fc.constant("append" as const),
-    key: fc.constantFrom("k1", "k2", "k3"),
-  }),
-  fc.record({ kind: fc.constant("checkGrant" as const) }),
-  fc.record({ kind: fc.constant("revokeAll" as const) }),
-  fc.record({ kind: fc.constant("openAndConcurrentResolve" as const) }),
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      kind: fc.constant("grant" as const),
+      grantee: fc.constantFrom("agentA" as const, "agentB" as const),
+      maxUses: fc.constantFrom(null, 1, 2),
+      expiryOffsetSec: fc.constantFrom(null, -60, 3600),
+      tzFormat: fc.constantFrom("Z" as const, "+02:00" as const),
+    }),
+  },
+  {
+    weight: 4,
+    arbitrary: fc.record({
+      kind: fc.constant("append" as const),
+      key: fc.constantFrom("k1", "k2"),
+    }),
+  },
+  { weight: 2, arbitrary: fc.record({ kind: fc.constant("checkGrant" as const) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("revokeAll" as const) }) },
+  { weight: 1, arbitrary: fc.record({ kind: fc.constant("openAndConcurrentResolve" as const) }) },
 );
 
 const authHistoryArb: fc.Arbitrary<AuthHistory> = fc.record({

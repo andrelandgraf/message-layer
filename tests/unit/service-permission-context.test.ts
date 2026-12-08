@@ -43,7 +43,7 @@ describe("permission request context", () => {
     });
     if (!("denied" in denied) || !denied.denied) throw new Error("expected denial");
 
-    const open = await harness.service.listOpenPermissionRequests(admin.orgId);
+    const open = await harness.service.listOpenPermissionRequests(admin);
     const row = open.find((r) => r.requestId === denied.requestId);
     expect(row).toBeDefined();
     expect(row?.context).toMatchObject({
@@ -72,7 +72,7 @@ describe("permission request context", () => {
     });
     if (!("denied" in denied) || !denied.denied) throw new Error("expected denial");
 
-    const [row] = await harness.service.listOpenPermissionRequests(bot.orgId, bot.actorId);
+    const [row] = await harness.service.listOpenPermissionRequests(bot, bot.actorId);
     const parts = row.context.parts as Array<Record<string, unknown>>;
     expect(parts[0]).toMatchObject({ index: 0, type: "tool_call" });
     expect(parts[0].keys).toEqual(expect.arrayContaining(["toolName", "args"]));
@@ -95,7 +95,7 @@ describe("permission request context", () => {
     });
     if (!("denied" in denied) || !denied.denied) throw new Error("expected denial");
 
-    const [row] = await harness.service.listOpenPermissionRequests(bot.orgId);
+    const [row] = await harness.service.listOpenPermissionRequests(bot);
     const parts = row.context.parts as Array<{ text?: string }>;
     expect(parts[0]?.text?.length).toBeLessThanOrEqual(501); // 500 + ellipsis
     expect(parts[0]?.text?.endsWith("…")).toBe(true);
@@ -113,11 +113,11 @@ describe("permission request context", () => {
       { kind: "channel.create", name: "poems", visibility: "public" },
     );
 
-    const [row] = await harness.service.listOpenPermissionRequests(orgId);
+    const [row] = await harness.service.listOpenPermissionRequests(bot);
     expect(row.requestId).toBe(requestId);
     expect(row.context).toEqual({ kind: "channel.create", name: "poems", visibility: "public" });
 
-    const request = await harness.service.getPermissionRequest(orgId, requestId);
+    const request = await harness.service.getPermissionRequest(bot, requestId);
     expect(request?.status).toBe("open");
     expect(request?.context).toEqual({ kind: "channel.create", name: "poems", visibility: "public" });
   });

@@ -6,6 +6,7 @@ import { applyPluginSchemas, applyPluginsToApp } from "../../src/plugins.js";
 import { defaultServerConfig } from "../../src/config.js";
 import { webhookPlugin } from "../../src/plugins/webhooks.js";
 import { durableStreamsPlugin } from "../../src/plugins/durable-streams.js";
+import { durableStreamsStoragePlugin } from "../../src/plugins/durable-streams-storage.js";
 import type { Principal } from "../../src/types.js";
 
 type IntegrityScenario = {
@@ -90,6 +91,7 @@ oracleProperty({
     const plugins = [
       webhookPlugin({ allowPrivateNetworks: true }),
       durableStreamsPlugin(),
+      durableStreamsStoragePlugin(),
     ];
     const app = createApp(service);
     await applyPluginSchemas(db, plugins);
@@ -112,6 +114,8 @@ oracleProperty({
           "org:admin",
           "webhook:subscribe",
           "webhook:read",
+          "durable_stream:write",
+          "durable_stream:read",
         ],
         provider: "oracle",
       };
@@ -160,8 +164,9 @@ oracleProperty({
             description: "ship v2",
             channelId,
           });
-        } catch {
+        } catch (error) {
           reRegisterCommandSucceeded = false;
+          observe("reRegisterError", error instanceof Error ? error.message : String(error));
         }
       }
 
@@ -220,7 +225,7 @@ oracleProperty({
       let deleteOrgSucceeded = true;
       if (plan.deleteOrgWithPluginRows) {
         observe("reach", "delete-org-with-plugins");
-        await app.fetch(
+        const webhookRes = await app.fetch(
           new Request("http://localhost/v1/webhooks/subscriptions", {
             method: "POST",
             headers: {
@@ -233,20 +238,40 @@ oracleProperty({
             }),
           }),
         );
-        await app.fetch(
+        if (!webhookRes.ok) {
+          throw new Error(`webhook seed failed with ${webhookRes.status}: ${await webhookRes.text()}`);
+        }
+        const dsRes = await app.fetch(
           new Request("http://localhost/v1/durable-streams", {
             method: "POST",
             headers: {
               "content-type": "application/json",
               "x-principal": JSON.stringify(admin),
             },
-            body: JSON.stringify({ streamId: channelId, streamType: "channel" }),
+            body: JSON.stringify({ targetStreamId: channelId, targetStreamType: "channel" }),
           }),
         );
+        if (!dsRes.ok) {
+          throw new Error(`durable-streams seed failed with ${dsRes.status}: ${await dsRes.text()}`);
+        }
+        const dssRes = await app.fetch(
+          new Request("http://localhost/v1/durable-streams-storage", {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "x-principal": JSON.stringify(admin),
+            },
+            body: JSON.stringify({ targetStreamId: channelId, targetStreamType: "channel" }),
+          }),
+        );
+        if (!dssRes.ok) {
+          throw new Error(`dss seed failed with ${dssRes.status}: ${await dssRes.text()}`);
+        }
         try {
           await service.deleteOrg(admin, orgId);
-        } catch {
+        } catch (error) {
           deleteOrgSucceeded = false;
+          observe("deleteOrgError", error instanceof Error ? error.message : String(error));
         }
       }
 

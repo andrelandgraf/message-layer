@@ -48,92 +48,136 @@ type ModelThread = {
   effectiveVisibility: Visibility;
 };
 
+const createChannelStepArb: fc.Arbitrary<PrivacyStep> = fc.record({
+  kind: fc.constant("createChannel" as const),
+  actor: fc.constantFrom("aAdmin" as const, "bAdmin" as const),
+  visibility: fc.constantFrom("public" as const, "private" as const),
+  name: fc.constantFrom("general", "secret", "ops"),
+});
+
 const stepArb: fc.Arbitrary<PrivacyStep> = fc.oneof(
-  fc.record({
-    kind: fc.constant("createChannel" as const),
-    actor: fc.constantFrom("aAdmin" as const, "bAdmin" as const),
-    visibility: fc.constantFrom("public" as const, "private" as const),
-    name: fc.constantFrom("general", "secret", "ops"),
-  }),
-  fc.record({
-    kind: fc.constant("addMember" as const),
-    channelIdx: fc.integer({ min: 0, max: 3 }),
-    target: fc.constantFrom("aMember" as const, "aOutsider" as const),
-  }),
-  fc.record({
-    kind: fc.constant("removeMember" as const),
-    caller: fc.constantFrom("aAdmin" as const, "bAdmin" as const),
-    channelIdx: fc.integer({ min: 0, max: 3 }),
-    target: fc.constantFrom("aMember" as const, "aOutsider" as const),
-  }),
-  fc.record({
-    kind: fc.constant("createThread" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const),
-    channelIdx: fc.integer({ min: 0, max: 3 }),
-    visibility: fc.constantFrom("public" as const, "private" as const),
-  }),
-  fc.record({
-    kind: fc.constant("listChannelMembers" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
-    channelIdx: fc.integer({ min: 0, max: 3 }),
-  }),
-  fc.record({
-    kind: fc.constant("listThreads" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
-    channelIdx: fc.integer({ min: 0, max: 3 }),
-  }),
-  fc.record({
-    kind: fc.constant("appendMessage" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const),
-    target: fc.constantFrom("channel" as const, "thread" as const),
-    idx: fc.integer({ min: 0, max: 3 }),
-    text: fc.constantFrom("hi", "secret note"),
-  }),
-  fc.record({
-    kind: fc.constant("listMessages" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
-    target: fc.constantFrom("channel" as const, "thread" as const),
-    idx: fc.integer({ min: 0, max: 3 }),
-  }),
-  fc.record({
-    kind: fc.constant("subscribe" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
-    target: fc.constantFrom("channel" as const, "thread" as const),
-    idx: fc.integer({ min: 0, max: 3 }),
-  }),
-  fc.record({
-    kind: fc.constant("updateCursor" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
-    target: fc.constantFrom("channel" as const, "thread" as const),
-    idx: fc.integer({ min: 0, max: 3 }),
-    seq: fc.integer({ min: 0, max: 5 }),
-  }),
-  fc.record({
-    kind: fc.constant("getCursor" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
-    target: fc.constantFrom("channel" as const, "thread" as const),
-    idx: fc.integer({ min: 0, max: 3 }),
-  }),
-  fc.record({
-    kind: fc.constant("listArtifacts" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
-    channelIdx: fc.integer({ min: 0, max: 3 }),
-  }),
-  fc.record({
-    kind: fc.constant("registerCommand" as const),
-    caller: fc.constantFrom("aMember" as const, "aOutsider" as const),
-    channelIdx: fc.integer({ min: 0, max: 3 }),
-    name: fc.constantFrom("deploy", "ping"),
-  }),
-  fc.record({
-    kind: fc.constant("listCommands" as const),
-    caller: fc.constantFrom("aMember" as const, "aOutsider" as const, "ghostA" as const),
-    channelIdx: fc.integer({ min: 0, max: 3 }),
-  }),
-  fc.record({
-    kind: fc.constant("readPermissionRequests" as const),
-    caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "ghostA" as const),
-  }),
+  { weight: 3, arbitrary: createChannelStepArb },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("addMember" as const),
+      channelIdx: fc.integer({ min: 0, max: 1 }),
+      target: fc.constantFrom("aMember" as const, "aOutsider" as const),
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("removeMember" as const),
+      caller: fc.constantFrom("aAdmin" as const, "bAdmin" as const),
+      channelIdx: fc.integer({ min: 0, max: 1 }),
+      target: fc.constantFrom("aMember" as const, "aOutsider" as const),
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("createThread" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const),
+      channelIdx: fc.integer({ min: 0, max: 1 }),
+      visibility: fc.constantFrom("public" as const, "private" as const),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("listChannelMembers" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
+      channelIdx: fc.integer({ min: 0, max: 1 }),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("listThreads" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
+      channelIdx: fc.integer({ min: 0, max: 1 }),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("appendMessage" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const),
+      target: fc.constantFrom("channel" as const, "thread" as const),
+      idx: fc.integer({ min: 0, max: 1 }),
+      text: fc.constantFrom("hi", "secret note"),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("listMessages" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
+      target: fc.constantFrom("channel" as const, "thread" as const),
+      idx: fc.integer({ min: 0, max: 1 }),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("subscribe" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
+      target: fc.constantFrom("channel" as const, "thread" as const),
+      idx: fc.integer({ min: 0, max: 1 }),
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("updateCursor" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
+      target: fc.constantFrom("channel" as const, "thread" as const),
+      idx: fc.integer({ min: 0, max: 1 }),
+      seq: fc.integer({ min: 0, max: 5 }),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("getCursor" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
+      target: fc.constantFrom("channel" as const, "thread" as const),
+      idx: fc.integer({ min: 0, max: 1 }),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("listArtifacts" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "bAdmin" as const, "ghostA" as const),
+      channelIdx: fc.integer({ min: 0, max: 1 }),
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("registerCommand" as const),
+      caller: fc.constantFrom("aMember" as const, "aOutsider" as const),
+      channelIdx: fc.integer({ min: 0, max: 1 }),
+      name: fc.constantFrom("deploy", "ping"),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("listCommands" as const),
+      caller: fc.constantFrom("aMember" as const, "aOutsider" as const, "ghostA" as const),
+      channelIdx: fc.integer({ min: 0, max: 1 }),
+    }),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("readPermissionRequests" as const),
+      caller: fc.constantFrom("aAdmin" as const, "aMember" as const, "aOutsider" as const, "ghostA" as const),
+    }),
+  },
 );
 
 const historyArb: fc.Arbitrary<PrivacyHistory> = fc.record({
@@ -633,25 +677,26 @@ oracleProperty({
               if (step.caller === "aOutsider") {
                 observe("reach", "outsider-permission-request-read");
               }
-              // Verify HTTP permission request endpoints enforce org membership and owner/admin visibility.
+              // Service enforces org membership and owner/admin visibility directly.
+              await service.getPermissionRequest(principals[step.caller]!, memberReqId);
+              await service.listOpenPermissionRequests(principals[step.caller]!, aMemberId);
+              // Also verify HTTP routes delegate faithfully without weakening.
               const app = createApp(service);
               const singleRes = await app.fetch(
                 new Request(`http://localhost/v1/permission-requests/${memberReqId}`, {
                   headers: { "x-principal": JSON.stringify(principals[step.caller]!) },
                 }),
               );
-              if (singleRes.status === 403) {
-                outcome = "denied";
-                break;
+              if (singleRes.status !== 200) {
+                throw new Error(`expected HTTP 200 after service ok, got ${singleRes.status}`);
               }
               const listRes = await app.fetch(
                 new Request(`http://localhost/v1/permission-requests?actorId=${aMemberId}`, {
                   headers: { "x-principal": JSON.stringify(principals[step.caller]!) },
                 }),
               );
-              if (listRes.status === 403) {
-                outcome = "denied";
-                break;
+              if (listRes.status !== 200) {
+                throw new Error(`expected HTTP 200 after service ok, got ${listRes.status}`);
               }
               break;
             }

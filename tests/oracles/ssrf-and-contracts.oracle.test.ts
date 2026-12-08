@@ -1,6 +1,6 @@
 import fc from "fast-check";
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
-import { assertWebhookEndpointSafe, classifyBlockedIp } from "../../src/plugins/webhook-ssrf-guard.js";
+import { assertWebhookEndpointSafe, BlockedEndpointError, classifyBlockedIp } from "../../src/plugins/webhook-ssrf-guard.js";
 import { createServiceHarness } from "../helpers/harness.js";
 import { createApp } from "../../src/http.js";
 import { applyPluginSchemas, applyPluginsToApp } from "../../src/plugins.js";
@@ -169,7 +169,10 @@ oracleProperty({
     let blocked = false;
     try {
       await assertWebhookEndpointSafe(url);
-    } catch {
+    } catch (error) {
+      if (!(error instanceof BlockedEndpointError)) {
+        throw error;
+      }
       blocked = true;
     }
     // Also verify classifyBlockedIp directly on the URL hostname (stripped of brackets).
@@ -265,14 +268,9 @@ oracleProperty({
           return Promise.resolve(app.fetch(req));
         },
       });
-      let sdkCursorRoundTripSeq: number | null = null;
-      try {
-        await sdk.updateCursor(ch1, "channel", plan.cursorSeq);
-        const cur = await sdk.getCursor(ch1);
-        sdkCursorRoundTripSeq = cur?.lastSeenSeq ?? null;
-      } catch {
-        sdkCursorRoundTripSeq = null;
-      }
+      await sdk.updateCursor(ch1, plan.cursorSeq);
+      const cur = await sdk.getCursor(ch1);
+      const sdkCursorRoundTripSeq = cur?.lastSeenSeq ?? null;
 
       // 2. Invalid base64 to /v1/artifacts must be 400.
       const badArtifactRes = await app.fetch(
@@ -299,9 +297,8 @@ oracleProperty({
         parts: [{ type: "text", payload: { text: "Decision: zephyr-token lives only in ch2" } }],
         idempotencyKey: "mem-ch2",
       });
-      // Wait for async memory indexer to ingest the event.
       let ch2Units: Array<{ id: string }> = [];
-      for (let attempt = 0; attempt < 25; attempt += 1) {
+      for (let attempt = 0; attempt < 40; attempt += 1) {
         const res = await app.fetch(
           new Request(`http://localhost/v1/memory?streamId=${ch2}`, {
             headers: { "x-principal": JSON.stringify(admin) },
@@ -312,15 +309,19 @@ oracleProperty({
           ch2Units = json.units;
           break;
         }
-        await new Promise((r) => setTimeout(r, 10));
+        await new Promise((r) => setTimeout(r, 15));
       }
-      if (ch2Units[0]) {
-        await app.fetch(
-          new Request(`http://localhost/v1/memory/${ch2Units[0].id}/promote`, {
-            method: "POST",
-            headers: { "x-principal": JSON.stringify(admin) },
-          }),
-        );
+      if (!ch2Units[0]) {
+        throw new Error("memory plugin never indexed ch2 message");
+      }
+      const promoteRes = await app.fetch(
+        new Request(`http://localhost/v1/memory/${ch2Units[0].id}/promote`, {
+          method: "POST",
+          headers: { "x-principal": JSON.stringify(admin) },
+        }),
+      );
+      if (!promoteRes.ok) {
+        throw new Error(`memory promote failed with ${promoteRes.status}`);
       }
       const memSearchRes = await app.fetch(
         new Request(`http://localhost/v1/memory/search?q=zephyr-token&streamId=${ch1}`, {
@@ -334,7 +335,18 @@ oracleProperty({
         (h) => h.unit.sourceStreamId !== ch1,
       );
 
-      // 4. Search with streamId=ch1 must not return unrelated org actor entities.
+      // 4. Unfiltered search must find the actor, while streamId=ch1 must exclude it.
+      const unfilteredSearchRes = await app.fetch(
+        new Request("http://localhost/v1/search?q=searchable-alice", {
+          headers: { "x-principal": JSON.stringify(admin) },
+        }),
+      );
+      const unfilteredSearchJson = (await unfilteredSearchRes.json()) as {
+        hits: Array<{ entityType: string }>;
+      };
+      if (!unfilteredSearchJson.hits.some((h) => h.entityType === "actor")) {
+        throw new Error("unfiltered search did not index actor searchable-alice");
+      }
       const searchRes = await app.fetch(
         new Request(`http://localhost/v1/search?q=searchable-alice&streamId=${ch1}`, {
           headers: { "x-principal": JSON.stringify(admin) },

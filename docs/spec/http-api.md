@@ -274,10 +274,10 @@ See [authorization.md](./authorization.md) for semantics.
 
 - `POST /v1/grants` — `{ actorId, resourceType, resourceId, capability, expiresAt?, constraints? }` → `{ grantId }`
 - `POST /v1/grants/:grantId/revoke` → `{ ok: true }`
-- `GET /v1/grants/check?actorId&capability` → `{ hasGrant: boolean }`
+- `GET /v1/grants/check?actorId&capability` → `{ hasGrant: boolean }` (inspecting another actor requires `grant:create`)
 - `POST /v1/permission-requests` — `{ action, resourceType, resourceId }` → `{ requestId }`
-- `GET /v1/permission-requests?actorId` → `{ requests: [...] }`
-- `GET /v1/permission-requests/:requestId` → `{ request: { status, action, resourceType, resourceId, context, createdAt, resolvedAt, grantId, ... } }`
+- `GET /v1/permission-requests?actorId` → `{ requests: [...] }` (non-admins only see their own requests; filtering for another actor requires `grant:create`)
+- `GET /v1/permission-requests/:requestId` → `{ request: { status, action, resourceType, resourceId, context, createdAt, resolvedAt, grantId, ... } }` (only the requester or an actor with `grant:create` may read)
 - `POST /v1/permission-requests/:requestId/resolve` — `{ approve, notes? }` → `{ ok: true }`
 
 ## Command Registry

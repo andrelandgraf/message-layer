@@ -317,11 +317,11 @@ type MessageRecord = {
 
 ### Cursors
 
-#### `updateCursor(streamId: string, streamType: "channel" | "thread", lastSeq: number): Promise<void>`
+#### `updateCursor(streamId: string, lastSeenSeq: number, lastAckSeq?: number): Promise<void>`
 
-Update the principal's read cursor.
+Update the principal's read cursor (`lastAckSeq` defaults to `lastSeenSeq`).
 
-#### `getCursor(streamId: string): Promise<{ streamId: string; lastSeq: number } | null>`
+#### `getCursor(streamId: string): Promise<{ lastSeenSeq: number; lastAckSeq: number; updatedAt: string } | null>`
 
 ---
 

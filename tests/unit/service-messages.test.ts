@@ -236,7 +236,7 @@ describe("service.appendMessage", () => {
     });
     if (!("denied" in denied) || !denied.denied) throw new Error("expected denied result");
     expect(denied.capability).toBe("command:invoke");
-    const request = await harness.service.getPermissionRequest(orgId, denied.requestId);
+    const request = await harness.service.getPermissionRequest(admin, denied.requestId);
     expect(request?.action).toBe("command:invoke");
     expect(request?.context.kind).toBe("command.invoke");
   });

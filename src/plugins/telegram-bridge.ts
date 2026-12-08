@@ -8,7 +8,7 @@ import {
   timingSafeEqual,
 } from "node:crypto";
 import { z } from "zod";
-import { PermissionError, ValidationError, principalSchema, type DomainEvent, type Principal } from "../types.js";
+import { NotFoundError, PermissionError, ValidationError, principalSchema, type DomainEvent, type Principal } from "../types.js";
 import type { ServerPlugin } from "../plugins.js";
 
 type TelegramBridgeSetupRow = {
@@ -292,9 +292,9 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           disabled_at TEXT,
-          FOREIGN KEY (org_id) REFERENCES organizations(id),
-          FOREIGN KEY (human_actor_id) REFERENCES actors(id),
-          FOREIGN KEY (channel_id) REFERENCES channels(id)
+          FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+          FOREIGN KEY (human_actor_id) REFERENCES actors(id) ON DELETE CASCADE,
+          FOREIGN KEY (channel_id) REFERENCES channels(id) ON DELETE CASCADE
         )`,
         "CREATE INDEX IF NOT EXISTS idx_telegram_bridge_setups_org ON telegram_bridge_setups(org_id, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_telegram_bridge_setups_channel ON telegram_bridge_setups(org_id, channel_id)",
@@ -310,7 +310,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
           error_message TEXT,
           received_at TEXT NOT NULL,
           UNIQUE (setup_id, telegram_update_id),
-          FOREIGN KEY (setup_id) REFERENCES telegram_bridge_setups(id)
+          FOREIGN KEY (setup_id) REFERENCES telegram_bridge_setups(id) ON DELETE CASCADE
         )`,
         "CREATE INDEX IF NOT EXISTS idx_telegram_bridge_inbound_setup ON telegram_bridge_inbound_updates(setup_id, received_at)",
         `CREATE TABLE IF NOT EXISTS telegram_bridge_outbound_deliveries (
@@ -325,7 +325,7 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           UNIQUE (setup_id, source_message_id),
-          FOREIGN KEY (setup_id) REFERENCES telegram_bridge_setups(id)
+          FOREIGN KEY (setup_id) REFERENCES telegram_bridge_setups(id) ON DELETE CASCADE
         )`,
         "CREATE INDEX IF NOT EXISTS idx_telegram_bridge_outbound_setup ON telegram_bridge_outbound_deliveries(setup_id, created_at)",
       ],
@@ -815,8 +815,11 @@ export function telegramBridgePlugin(options?: Record<string, unknown>): ServerP
             },
             channelId,
           );
-        } catch {
-          return;
+        } catch (error) {
+          if (error instanceof PermissionError || error instanceof NotFoundError) {
+            return;
+          }
+          throw error;
         }
         const reserved = await ctx.db.query<{ id: string }>(
           `INSERT INTO telegram_bridge_outbound_deliveries(

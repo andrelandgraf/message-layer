@@ -83,9 +83,9 @@ describe("service.createPermissionRequest / resolve", () => {
     const chanB = await harness.service.createChannel(orgB.admin, "r", "public");
     await harness.service.createPermissionRequest(orgB.admin, "message:append", "channel", chanB);
 
-    const rowsA = await harness.service.listOpenPermissionRequests(orgA.orgId);
+    const rowsA = await harness.service.listOpenPermissionRequests(orgA.admin);
     expect(rowsA.map((r) => r.requestId)).toContain(r1);
-    const rowsB = await harness.service.listOpenPermissionRequests(orgB.orgId);
+    const rowsB = await harness.service.listOpenPermissionRequests(orgB.admin);
     expect(rowsB.map((r) => r.requestId)).not.toContain(r1);
   });
 });

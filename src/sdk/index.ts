@@ -600,7 +600,6 @@ export class MessageLayerClient {
   /** Update the read cursor for a stream. */
   async updateCursor(
     streamId: string,
-    _streamType: "channel" | "thread",
     lastSeenSeq: number,
     lastAckSeq = lastSeenSeq,
   ): Promise<void> {

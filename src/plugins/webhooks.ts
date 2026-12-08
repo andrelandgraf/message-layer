@@ -157,8 +157,8 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
           enabled INTEGER NOT NULL DEFAULT 1,
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
-          FOREIGN KEY (org_id) REFERENCES organizations(id),
-          FOREIGN KEY (actor_id) REFERENCES actors(id)
+          FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+          FOREIGN KEY (actor_id) REFERENCES actors(id) ON DELETE CASCADE
         )`,
         "CREATE INDEX IF NOT EXISTS idx_webhook_subscriptions_org ON webhook_subscriptions(org_id, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_webhook_subscriptions_stream ON webhook_subscriptions(org_id, stream_id)",
@@ -173,7 +173,7 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
           response_body TEXT,
           error_message TEXT,
           created_at TEXT NOT NULL,
-          FOREIGN KEY (subscription_id) REFERENCES webhook_subscriptions(id)
+          FOREIGN KEY (subscription_id) REFERENCES webhook_subscriptions(id) ON DELETE CASCADE
         )`,
         "CREATE INDEX IF NOT EXISTS idx_webhook_deliveries_subscription ON webhook_deliveries(subscription_id, created_at)",
       ],
