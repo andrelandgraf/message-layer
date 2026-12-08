@@ -28,6 +28,7 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 5000;
 const DEFAULT_RETRY_WINDOW_MS = 30_000;
 const DEFAULT_MAX_PRODUCER_CURSORS = 4096;
 const DEFAULT_MAX_PENDING_ACTIONS = 1024;
+const DEFAULT_MAX_PENDING_ACTIONS_PER_ORG = 256;
 const DEFAULT_MAX_PENDING_ACTIONS_PER_STREAM = 64;
 const DEFAULT_MIRROR_CONCURRENCY = 2;
 
@@ -63,6 +64,7 @@ type MirrorDependencies = {
   readonly retryWindowMs?: number;
   readonly maxProducerCursors?: number;
   readonly maxPendingActions?: number;
+  readonly maxPendingActionsPerOrg?: number;
   readonly maxPendingActionsPerStream?: number;
   readonly maxConcurrency?: number;
   readonly tracer?: Tracer.Tracer;
@@ -376,6 +378,7 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
 
   const queue = createBoundedKeyedQueue({
     maxTotal: deps.maxPendingActions ?? DEFAULT_MAX_PENDING_ACTIONS,
+    maxPerGroup: deps.maxPendingActionsPerOrg ?? DEFAULT_MAX_PENDING_ACTIONS_PER_ORG,
     maxPerKey: deps.maxPendingActionsPerStream ?? DEFAULT_MAX_PENDING_ACTIONS_PER_STREAM,
     onRejected: (message) => {
       reportFailure(deps, message);
@@ -383,11 +386,16 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
   });
 
   const enqueueAction = async (action: MirrorAction, event: DomainEvent): Promise<void> => {
-    await queue.enqueue(`${event.orgId}:${action.streamId}`, `${action.kind} for ${action.streamId}`, async () => {
-      await runActionSafely(action.streamId, deps, async () => {
-        await runtime.runPromise(buildActionEffect(actionCtx, action, event));
-      });
-    });
+    await queue.enqueue(
+      `${event.orgId}:${action.streamId}`,
+      event.orgId,
+      `${action.kind} for ${action.streamId}`,
+      async () => {
+        await runActionSafely(action.streamId, deps, async () => {
+          await runtime.runPromise(buildActionEffect(actionCtx, action, event));
+        });
+      },
+    );
   };
 
   const enqueueMirror = async (event: DomainEvent): Promise<void> => {

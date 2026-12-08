@@ -1857,7 +1857,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           await slowMirrorer.dispose();
         }
 
-        // Verify per-stream queue cap prevents one noisy stream from starving another org's stream.
+        // Verify per-stream and per-org queue caps prevent one noisy org from starving another org's streams.
         const perStreamReports: Error[] = [];
         const quietStreamHits: string[] = [];
         let releaseNoisy!: () => void;
@@ -1869,7 +1869,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         const perStreamMirrorer = createStreamMirrorer({
           server: {
             fetch: async (request: Request): Promise<Response> => {
-              if (request.url.includes("noisy-stream")) {
+              if (request.url.includes("noisy-")) {
                 await noisyGate;
               } else {
                 quietStreamHits.push(request.url);
@@ -1883,22 +1883,55 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           onFailure: (err) => {
             perStreamReports.push(err);
           },
-          maxPendingActions: 4,
+          maxPendingActions: 6,
+          maxPendingActionsPerOrg: 3,
           maxPendingActionsPerStream: 2,
-          maxConcurrency: 2,
+          maxConcurrency: 4,
         });
 
         try {
-          const noisyBurst = [1, 2, 3, 4].map((seq) =>
+          const noisyBurst = [
             perStreamMirrorer.enqueueMirror({
               type: "message.appended",
-              payload: { n: seq },
+              payload: { n: 1 },
               orgId,
-              streamId: "noisy-stream",
-              streamSeq: seq,
+              streamId: "noisy-stream-a",
+              streamSeq: 1,
               createdAt: "2026-12-07T00:00:00.000Z",
             }),
-          );
+            perStreamMirrorer.enqueueMirror({
+              type: "message.appended",
+              payload: { n: 2 },
+              orgId,
+              streamId: "noisy-stream-a",
+              streamSeq: 2,
+              createdAt: "2026-12-07T00:00:00.000Z",
+            }),
+            perStreamMirrorer.enqueueMirror({
+              type: "message.appended",
+              payload: { n: 3 },
+              orgId,
+              streamId: "noisy-stream-a",
+              streamSeq: 3,
+              createdAt: "2026-12-07T00:00:00.000Z",
+            }),
+            perStreamMirrorer.enqueueMirror({
+              type: "message.appended",
+              payload: { n: 1 },
+              orgId,
+              streamId: "noisy-stream-b",
+              streamSeq: 1,
+              createdAt: "2026-12-07T00:00:00.000Z",
+            }),
+            perStreamMirrorer.enqueueMirror({
+              type: "message.appended",
+              payload: { n: 1 },
+              orgId,
+              streamId: "noisy-stream-c",
+              streamSeq: 1,
+              createdAt: "2026-12-07T00:00:00.000Z",
+            }),
+          ];
 
           await perStreamMirrorer.enqueueMirror({
             type: "message.appended",
@@ -1914,7 +1947,12 @@ describe("neon-durable-streams transport adapter and plugin", () => {
             perStreamReports.filter((err) =>
               err.message.includes("stream mirror queue full (2 pending)"),
             ),
-          ).toHaveLength(2);
+          ).toHaveLength(1);
+          expect(
+            perStreamReports.filter((err) =>
+              err.message.includes("org mirror queue full (3 pending)"),
+            ),
+          ).toHaveLength(1);
 
           releaseNoisy();
           await Promise.all(noisyBurst);
