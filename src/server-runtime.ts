@@ -115,6 +115,12 @@ const createHttpServer = (nodeHandler: RequestListener): HttpServer =>
   });
 
 const attachUnclaimedUpgradeFallback = (httpServer: HttpServer): void => {
+  // Only intercept upgrades when a plugin registered an upgrade listener; otherwise Node serves
+  // requests with headers like `Upgrade: h2c` as normal HTTP.
+  if (httpServer.listenerCount("upgrade") === 0) {
+    return;
+  }
+
   // Close upgrade sockets that no plugin claimed so clients fail fast instead of hanging.
   httpServer.on("upgrade", (_req, socket) => {
     setImmediate(() => {

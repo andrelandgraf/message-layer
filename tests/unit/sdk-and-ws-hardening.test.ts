@@ -202,6 +202,26 @@ describe("SDK decomposition, plugin validation, and WebSocket hardening", () => 
       expect(body.ok).toBe(true);
       expect(body.version).toBe("1.2.3");
       expect("adapter" in body).toBe(false);
+
+      // Without an upgrade plugin, requests carrying Upgrade: h2c stay normal HTTP requests.
+      const h2cResponse = await new Promise<string>((resolve, reject) => {
+        const sock = createConnection({ host: "127.0.0.1", port: server.port }, () => {
+          sock.write(
+            "GET /health/meta HTTP/1.1\r\n" +
+              "Host: 127.0.0.1\r\n" +
+              "Connection: Upgrade, close\r\n" +
+              "Upgrade: h2c\r\n\r\n",
+          );
+        });
+        let data = "";
+        sock.on("data", (chunk) => {
+          data += chunk.toString("utf8");
+        });
+        sock.on("end", () => resolve(data));
+        sock.on("error", reject);
+      });
+      expect(h2cResponse).toMatch(/^HTTP\/1\.1 200\b/u);
+      expect(h2cResponse).toContain('"ok":true');
     } finally {
       await server.close();
     }
