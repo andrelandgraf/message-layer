@@ -159,12 +159,14 @@ export const neonDurableStreamsPlugin = (
       transport = null;
       managedPool = null;
 
-      if (currentTransport !== null) {
-        await currentTransport.close();
-      }
-
-      if (currentPool !== null) {
-        await currentPool.end();
+      try {
+        if (currentTransport !== null) {
+          await currentTransport.close();
+        }
+      } finally {
+        if (currentPool !== null) {
+          await currentPool.end();
+        }
       }
     },
   };

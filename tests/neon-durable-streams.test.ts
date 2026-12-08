@@ -456,14 +456,12 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(remainingAfterOrgDelete.rows).toEqual([]);
 
-      // Unauthenticated requests get 401.
       const unauth = await transport.fetch(
         new Request(`http://localhost/v1/stream/streams/${privCh}?offset=-1`),
       );
 
       expect(unauth.status).toBe(401);
 
-      // Health & maintenance succeed.
       const health = await transport.inspectHealth();
 
       expect(health.ready).toBe(true);
@@ -473,7 +471,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(maint.sealed).toBeGreaterThanOrEqual(0);
 
-      // Closing twice is idempotent and publishing after close is ignored cleanly.
       await transport.close();
       await transport.close();
       await bus.publish({

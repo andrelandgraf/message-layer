@@ -151,7 +151,6 @@ describe("e2e: examples/neon-baas full stack", () => {
 
       expect(aliceActors.rows).toHaveLength(1);
 
-      // Four DISTINCT new identities signing in concurrently against a pool of max: 2 complete without deadlocking.
       const distinctTokens = [1, 2, 3, 4].map((idx) =>
         signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
           sub: `neon_concurrent_user_${idx}`,
@@ -201,7 +200,6 @@ describe("e2e: examples/neon-baas full stack", () => {
       expect(mappedForAgentSub.rows[0]?.actor_id).toBeTruthy();
       expect(mappedForAgentSub.rows[0]?.actor_id).not.toBe(agentActorId);
 
-      // Second fresh Neon Auth user signed with RS256.
       const freshBobToken = signJwt("RS256", rsaPair.privateKey, "k-rsa-1", {
         sub: "neon_user_bob_002",
         email: "bob@example.com",
@@ -210,7 +208,6 @@ describe("e2e: examples/neon-baas full stack", () => {
         exp: Math.floor(Date.now() / 1000) + 300,
       });
 
-      // Expired, missing-exp, wrong-issuer, and wrong-audience tokens are all rejected with 401.
       const expiredToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
         sub: "neon_user_alice_001",
         iss: issuer,
@@ -267,7 +264,6 @@ describe("e2e: examples/neon-baas full stack", () => {
 
       expect(missingOrgRes.status).toBe(500);
 
-      // Alice creates a private channel and appends a message using her fresh Neon Auth JWT.
       const createRes = await app.fetch(
         new Request("http://neon.local/v1/channels", {
           method: "POST",
@@ -301,7 +297,6 @@ describe("e2e: examples/neon-baas full stack", () => {
       expect(appendRes.status).toBe(200);
       await app.transport.flush();
 
-      // Alice replays the committed events via @neon/durable-streams.
       const aliceDs = createNeonDurableStreamsClient({
         baseUrl: "http://neon.local",
         fetch: app.fetch,
@@ -317,7 +312,6 @@ describe("e2e: examples/neon-baas full stack", () => {
       ]);
       expect(replay.upToDate).toBe(true);
 
-      // Bob (authenticated via RS256, auto-provisioned into same org) cannot read Alice's private channel.
       const bobDsRes = await app.fetch(
         new Request(`http://neon.local/v1/stream/streams/${channelId}?offset=-1`, {
           headers: { authorization: `Bearer ${freshBobToken}` },
@@ -326,7 +320,6 @@ describe("e2e: examples/neon-baas full stack", () => {
 
       expect(bobDsRes.status).toBe(403);
 
-      // JWKS key rotation: ES256 key appears after rotation, forcing a JWKS refresh and authenticating cleanly.
       jwksMode = "rotated";
       const rotatedEcToken = signJwt("ES256", ecPair.privateKey, "k-ec-1", {
         sub: "neon_user_alice_001",
@@ -369,7 +362,6 @@ describe("e2e: examples/neon-baas full stack", () => {
 
       expect(jwksFailStreamRes.status).toBe(503);
 
-      // Maintenance route rejects unauthorized requests and succeeds with valid secret.
       expect(
         (await app.fetch(new Request("http://neon.local/internal/maintain", { method: "POST" })))
           .status,

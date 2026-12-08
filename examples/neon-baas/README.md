@@ -24,6 +24,9 @@ Complete runnable example deploying `message-layer` on Neon's full backend stack
 ## Setup and deploy
 
 ```bash
+# Build the root message-layer package first (the example links to ../..)
+pnpm install && pnpm run build
+
 cd examples/neon-baas
 pnpm install
 
