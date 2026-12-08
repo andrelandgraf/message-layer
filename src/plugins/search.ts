@@ -87,7 +87,8 @@ const SEARCH_SCHEMA = [
     metadata_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE (org_id, entity_type, entity_id)
+    UNIQUE (org_id, entity_type, entity_id),
+    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS idx_search_documents_org ON search_documents(org_id, entity_type)`,
   `CREATE INDEX IF NOT EXISTS idx_search_documents_stream ON search_documents(org_id, source_stream_id)`,
@@ -737,7 +738,7 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
           params.push(...parsed.entityTypes);
         }
         if (parsed.streamId) {
-          sql += ` AND (source_stream_id=? OR (entity_type='actor'))`;
+          sql += ` AND source_stream_id=?`;
           params.push(parsed.streamId);
         }
         if (parsed.actorType) {

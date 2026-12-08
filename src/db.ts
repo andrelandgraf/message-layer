@@ -191,9 +191,15 @@ CREATE TABLE IF NOT EXISTS registered_commands (
   permission_request_id TEXT,
   created_at            TEXT NOT NULL,
   FOREIGN KEY (org_id) REFERENCES organizations(id),
-  FOREIGN KEY (owner_actor_id) REFERENCES actors(id),
-  UNIQUE (org_id, channel_id, owner_actor_id, name)
+  FOREIGN KEY (owner_actor_id) REFERENCES actors(id)
 );
+
+ALTER TABLE registered_commands
+  DROP CONSTRAINT IF EXISTS registered_commands_org_id_channel_id_owner_actor_id_name_key;
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_registered_commands_active_unique
+  ON registered_commands(org_id, COALESCE(channel_id, ''), owner_actor_id, name)
+  WHERE status IN ('pending', 'active');
 
 CREATE INDEX IF NOT EXISTS idx_messages_stream ON messages(stream_id, stream_seq);
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream_id, stream_seq);
@@ -248,27 +254,23 @@ class PgliteClient implements SqlDatabase {
   }
 
   async tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
-    await this.db.exec("BEGIN");
-    try {
+    // Delegate to PGlite's built-in exclusive transaction lock so both
+    // concurrent transactions and standalone queries are properly isolated.
+    return this.db.transaction(async (pgTx) => {
       const txClient: DbClient = {
         query: async <R extends QueryResultRow = QueryResultRow>(
           sql: string,
           params: SqlValue[] = [],
         ) => {
-          const result = await this.db.query<R>(
+          const result = await pgTx.query<R>(
             rewritePositionalParams(sql),
             params,
           );
           return { rows: result.rows ?? [] };
         },
       };
-      const output = await fn(txClient);
-      await this.db.exec("COMMIT");
-      return output;
-    } catch (error) {
-      await this.db.exec("ROLLBACK");
-      throw error;
-    }
+      return fn(txClient);
+    });
   }
 
   async close(): Promise<void> {

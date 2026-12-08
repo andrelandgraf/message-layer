@@ -431,7 +431,7 @@ export function createApp(service: MessageLayerService): Hono {
       if (!capability) {
         return c.json({ error: "capability query param required", code: "VALIDATION" }, 400);
       }
-      const hasGrant = await service.checkGrant(auth.principal.orgId, actorId, capability);
+      const hasGrant = await service.checkGrantForPrincipal(auth.principal, actorId, capability);
       return c.json({ hasGrant });
     } catch (e) {
       return handleError(c, e);
@@ -461,7 +461,7 @@ export function createApp(service: MessageLayerService): Hono {
     if ("response" in auth) return auth.response;
     try {
       const actorId = c.req.query("actorId") ?? undefined;
-      const requests = await service.listOpenPermissionRequests(auth.principal.orgId, actorId);
+      const requests = await service.listOpenPermissionRequests(auth.principal, actorId);
       return c.json({ requests });
     } catch (e) {
       return handleError(c, e);
@@ -472,7 +472,7 @@ export function createApp(service: MessageLayerService): Hono {
     const auth = authed(c);
     if ("response" in auth) return auth.response;
     try {
-      const request = await service.getPermissionRequest(auth.principal.orgId, c.req.param("requestId"));
+      const request = await service.getPermissionRequest(auth.principal, c.req.param("requestId"));
       if (!request) {
         return c.json({ error: `permission request not found: ${c.req.param("requestId")}`, code: "NOT_FOUND" }, 404);
       }
@@ -550,13 +550,15 @@ export function createApp(service: MessageLayerService): Hono {
     if ("response" in auth) return auth.response;
     try {
       const body = await parseJsonBody(c, registerArtifactBody);
-      let content: Buffer;
-      try {
-        content = Buffer.from(body.contentBase64, "base64");
-      } catch {
+      const cleanedBase64 = body.contentBase64.replace(/\s+/g, "");
+      if (
+        cleanedBase64.length === 0 ||
+        cleanedBase64.length % 4 !== 0 ||
+        !/^[A-Za-z0-9+/]*={0,2}$/.test(cleanedBase64)
+      ) {
         throw new ValidationError("contentBase64 is not valid base64");
       }
-      if (content.byteLength === 0) throw new ValidationError("contentBase64 decoded to zero bytes");
+      const content = Buffer.from(cleanedBase64, "base64");
       const record = await service.registerArtifact(auth.principal, {
         streamId: body.streamId,
         streamType: body.streamType,

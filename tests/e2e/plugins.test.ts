@@ -435,7 +435,9 @@ describe("built-in plugins", () => {
         parts: [{ type: "text", payload: { text: "agent reply" } }],
         idempotencyKey: "agent-1",
       });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      for (let i = 0; i < 40 && telegramCalls.sendMessage.length === 0; i += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 25));
+      }
       expect(telegramCalls.sendMessage).toHaveLength(1);
       expect(telegramCalls.sendMessage[0]).toMatchObject({ chat_id: "4444", text: "agent reply" });
 

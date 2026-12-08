@@ -146,7 +146,8 @@ const MEMORY_SCHEMA = [
     promotion_summary TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
-    UNIQUE (org_id, source_stream_id, content_hash)
+    UNIQUE (org_id, source_stream_id, content_hash),
+    FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE
   )`,
   `CREATE TABLE IF NOT EXISTS memory_source_messages (
     memory_id TEXT NOT NULL,
@@ -154,7 +155,8 @@ const MEMORY_SCHEMA = [
     message_id TEXT NOT NULL,
     actor_id TEXT NOT NULL,
     created_at TEXT NOT NULL,
-    PRIMARY KEY (memory_id, message_id)
+    PRIMARY KEY (memory_id, message_id),
+    FOREIGN KEY (memory_id) REFERENCES memory_units(id) ON DELETE CASCADE
   )`,
   `CREATE INDEX IF NOT EXISTS idx_memory_units_stream ON memory_units(org_id, source_stream_id, created_at)`,
   `CREATE INDEX IF NOT EXISTS idx_memory_units_promoted ON memory_units(org_id, promoted, promoted_at)`,
@@ -759,15 +761,13 @@ export function memoryPlugin(_options?: Record<string, unknown>): ServerPlugin {
           const units = await listMemoryRowsForStream(ctx, principal.orgId, sid);
           for (const unit of units) candidates.set(unit.id, unit);
         }
-        const promoted = await listPromotedMemoryRows(ctx, principal.orgId);
-        for (const unit of promoted) {
-          if (visibleSet.has(unit.sourceStreamId)) {
+        if (!streamIdFilter) {
+          const promoted = await listPromotedMemoryRows(ctx, principal.orgId);
+          for (const unit of promoted) {
+            // Promoted entries are readable by any org member when searching
+            // across the org, regardless of source stream visibility.
             candidates.set(unit.id, unit);
-            continue;
           }
-          // Promoted entries are readable by any org member regardless of
-          // source stream readability (that's the whole point of promotion).
-          candidates.set(unit.id, unit);
         }
 
         const queryTokens = tokenize(q);

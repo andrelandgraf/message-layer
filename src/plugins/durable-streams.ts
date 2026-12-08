@@ -273,8 +273,8 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
           created_at TEXT NOT NULL,
           updated_at TEXT NOT NULL,
           closed_at TEXT,
-          FOREIGN KEY (org_id) REFERENCES organizations(id),
-          FOREIGN KEY (actor_id) REFERENCES actors(id)
+          FOREIGN KEY (org_id) REFERENCES organizations(id) ON DELETE CASCADE,
+          FOREIGN KEY (actor_id) REFERENCES actors(id) ON DELETE CASCADE
         )`,
         "CREATE INDEX IF NOT EXISTS idx_durable_streams_org_actor ON durable_streams(org_id, actor_id, created_at)",
         "CREATE INDEX IF NOT EXISTS idx_durable_streams_org_target ON durable_streams(org_id, target_stream_id)",
@@ -285,7 +285,7 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
           chunk_offset INTEGER NOT NULL,
           chunk_text TEXT NOT NULL,
           created_at TEXT NOT NULL,
-          FOREIGN KEY (stream_id) REFERENCES durable_streams(id),
+          FOREIGN KEY (stream_id) REFERENCES durable_streams(id) ON DELETE CASCADE,
           UNIQUE(stream_id, chunk_offset)
         )`,
         "CREATE INDEX IF NOT EXISTS idx_durable_stream_chunks_stream_offset ON durable_stream_chunks(stream_id, chunk_offset)",
