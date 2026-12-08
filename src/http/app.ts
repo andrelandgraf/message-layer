@@ -270,16 +270,14 @@ export const toEffectWebHandler = (
           const signal =
             nodeSignal === undefined ? fiberSignal : AbortSignal.any([fiberSignal, nodeSignal]);
 
-          const webReqResult = HttpServerRequest.toWebResult(request, {
-            signal,
-            context,
-          });
+          const webReq = Result.getOrThrow(
+            HttpServerRequest.toWebResult(request, {
+              signal,
+              context,
+            }),
+          );
 
-          if (Result.isFailure(webReqResult)) {
-            throw webReqResult.failure;
-          }
-
-          return app.fetch(webReqResult.success);
+          return app.fetch(webReq);
         },
         catch: (cause) =>
           TransportError.make({

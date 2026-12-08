@@ -1,3 +1,5 @@
+import { Result } from "effect";
+import type { LookupAddress } from "node:dns";
 import { lookup as dnsLookup } from "node:dns/promises";
 import { isIP, isIPv4, isIPv6 } from "node:net";
 
@@ -13,7 +15,7 @@ import { isIP, isIPv4, isIPv6 } from "node:net";
  * and Teredo forms are classified deterministically.
  */
 
-export type LookupAddress = { address: string; family: 4 | 6 };
+export type { LookupAddress } from "node:dns";
 
 export type WebhookEndpointCheckOptions = {
   /** When true, disables the SSRF guard for in-cluster hooks. Default: false. */
@@ -40,6 +42,8 @@ const BLOCKED_HOSTNAMES = new Set(["localhost", "ip6-localhost", "ip6-loopback"]
 
 type Ipv4Octets = readonly [number, number, number, number];
 
+type Ipv6Words = readonly [number, number, number, number, number, number, number, number];
+
 type Ipv4Rule = { reason: string; matches: (o: Ipv4Octets) => boolean };
 
 const IPV4_RULES: readonly Ipv4Rule[] = [
@@ -60,16 +64,10 @@ const IPV4_RULES: readonly Ipv4Rule[] = [
   { reason: "reserved", matches: ([a]) => a >= 240 },
 ];
 
-const parseIpv4 = (address: string): [number, number, number, number] | null => {
-  if (!isIPv4(address)) { return null; }
-
+const parseValidIpv4 = (address: string): Ipv4Octets => {
   const parts = address.split(".").map(Number);
 
-  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
-    return null;
-  }
-
-  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0, parts[3] ?? 0];
+  return [parts[0], parts[1], parts[2], parts[3]];
 };
 
 const classifyIpv4Octets = (octets: Ipv4Octets): string | null =>
@@ -78,90 +76,67 @@ const classifyIpv4Octets = (octets: Ipv4Octets): string | null =>
 const classifyEmbeddedIpv4 = (hi: number, lo: number): string | null =>
   classifyIpv4Octets([Math.floor(hi / 256), hi % 256, Math.floor(lo / 256), lo % 256]);
 
-const parseHexGroups = (part: string): number[] | null => {
-  if (part === "") { return []; }
+const parseHexGroups = (part: string): number[] =>
+  part === "" ? [] : part.split(":").map((group) => Number.parseInt(group, 16));
 
-  const nums: number[] = [];
-
-  for (const group of part.split(":")) {
-    if (!/^[0-9a-f]{1,4}$/u.test(group)) { return null; }
-
-    nums.push(Number.parseInt(group, 16));
-  }
-
-  return nums;
-};
-
-const replaceTrailingIpv4 = (address: string): string | null => {
+const replaceTrailingIpv4 = (address: string): string => {
   const lastColon = address.lastIndexOf(":");
 
-  if (lastColon === -1 || !address.slice(lastColon + 1).includes(".")) { return address; }
+  if (lastColon === -1 || !address.slice(lastColon + 1).includes(".")) {
+    return address;
+  }
 
-  const v4 = parseIpv4(address.slice(lastColon + 1));
-
-  if (!v4) { return null; }
-
-  const hi = (v4[0] * 256 + v4[1]).toString(16);
-  const lo = (v4[2] * 256 + v4[3]).toString(16);
+  const [a, b, c, d] = parseValidIpv4(address.slice(lastColon + 1));
+  const hi = (a * 256 + b).toString(16);
+  const lo = (c * 256 + d).toString(16);
 
   return `${address.slice(0, lastColon + 1)}${hi}:${lo}`;
 };
 
-const parseIpv6Words = (raw: string): number[] | null => {
+const parseValidIpv6Words = (raw: string): Ipv6Words => {
   const zoneIdx = raw.indexOf("%");
   const stripped = (zoneIdx === -1 ? raw : raw.slice(0, zoneIdx)).toLowerCase();
-
-  if (!isIPv6(stripped)) { return null; }
-
   const expanded = replaceTrailingIpv4(stripped);
-
-  if (expanded === null) { return null; }
-
   const halves = expanded.split("::");
+  const left = parseHexGroups(halves[0]);
+  const right = halves.length === 2 ? parseHexGroups(halves[1]) : [];
 
-  if (halves.length > 2) { return null; }
+  const words =
+    halves.length === 1
+      ? left
+      : [...left, ...Array.from<number>({ length: 8 - (left.length + right.length) }).fill(0), ...right];
 
-  const left = parseHexGroups(halves[0] ?? "");
-  const right = halves.length === 2 ? parseHexGroups(halves[1] ?? "") : [];
-
-  if (!left || !right) { return null; }
-
-  if (halves.length === 1) { return left.length === 8 ? left : null; }
-
-  const missing = 8 - (left.length + right.length);
-
-  if (missing < 1) { return null; }
-
-  return [...left, ...Array.from<number>({ length: missing }).fill(0), ...right];
+  return [words[0], words[1], words[2], words[3], words[4], words[5], words[6], words[7]];
 };
 
-const hasZeroPrefix = (words: readonly number[], count: number): boolean =>
+const hasZeroPrefix = (words: Ipv6Words, count: number): boolean =>
   words.slice(0, count).every((w) => w === 0);
 
-type Ipv6Rule = (w: readonly number[]) => string | null;
+type Ipv6Rule = (w: Ipv6Words) => string | null;
 
 const IPV6_RULES: readonly Ipv6Rule[] = [
   (w) => (hasZeroPrefix(w, 8) ? "unspecified" : null),
   (w) => (hasZeroPrefix(w, 7) && w[7] === 1 ? "loopback" : null),
-  (w) => (hasZeroPrefix(w, 5) && w[5] === 0xff_ff ? classifyEmbeddedIpv4(w[6] ?? 0, w[7] ?? 0) : null),
-  (w) => (hasZeroPrefix(w, 6) ? classifyEmbeddedIpv4(w[6] ?? 0, w[7] ?? 0) ?? "ipv4-compatible" : null),
-  (w) => (w[0] === 0x64 && w[1] === 0xff_9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0
-    ? classifyEmbeddedIpv4(w[6] ?? 0, w[7] ?? 0)
-    : null),
+  (w) => (hasZeroPrefix(w, 5) && w[5] === 0xff_ff ? classifyEmbeddedIpv4(w[6], w[7]) : null),
+  (w) => (hasZeroPrefix(w, 6) ? classifyEmbeddedIpv4(w[6], w[7]) ?? "ipv4-compatible" : null),
+  (w) =>
+    w[0] === 0x64 && w[1] === 0xff_9b && w[2] === 0 && w[3] === 0 && w[4] === 0 && w[5] === 0
+      ? classifyEmbeddedIpv4(w[6], w[7])
+      : null,
   (w) => (w[0] === 0x64 && w[1] === 0xff_9b && w[2] === 1 ? "nat64-local" : null),
-  (w) => (w[0] === 0x20_02 ? classifyEmbeddedIpv4(w[1] ?? 0, w[2] ?? 0) : null),
+  (w) => (w[0] === 0x20_02 ? classifyEmbeddedIpv4(w[1], w[2]) : null),
   (w) => (w[0] === 0x20_01 && w[1] === 0 ? "teredo" : null),
   (w) => (w[0] === 0x1_00 && w[1] === 0 && w[2] === 0 && w[3] === 0 ? "discard" : null),
-  (w) => ((w[0] ?? 0) >= 0xfe_80 && (w[0] ?? 0) <= 0xfe_bf ? "link-local" : null),
-  (w) => ((w[0] ?? 0) >= 0xfe_c0 && (w[0] ?? 0) <= 0xfe_ff ? "site-local" : null),
-  (w) => ((w[0] ?? 0) >= 0xfc_00 && (w[0] ?? 0) <= 0xfd_ff ? "unique-local" : null),
-  (w) => ((w[0] ?? 0) >= 0xff_00 && (w[0] ?? 0) <= 0xff_ff ? "multicast" : null),
+  (w) => (w[0] >= 0xfe_80 && w[0] <= 0xfe_bf ? "link-local" : null),
+  (w) => (w[0] >= 0xfe_c0 && w[0] <= 0xfe_ff ? "site-local" : null),
+  (w) => (w[0] >= 0xfc_00 && w[0] <= 0xfd_ff ? "unique-local" : null),
+  (w) => (w[0] >= 0xff_00 && w[0] <= 0xff_ff ? "multicast" : null),
   (w) => (w[0] === 0x20_01 && w[1] === 0xd_b8 ? "documentation" : null),
   (w) => (w[0] === 0x20_01 && w[1] === 2 && w[2] === 0 ? "benchmarking" : null),
-  (w) => (w[0] === 0x20_01 && (w[1] ?? 0) >= 0x10 && (w[1] ?? 0) <= 0x2f ? "reserved" : null),
+  (w) => (w[0] === 0x20_01 && w[1] >= 0x10 && w[1] <= 0x2f ? "reserved" : null),
 ];
 
-const classifyIpv6Words = (words: readonly number[]): string | null => {
+const classifyIpv6Words = (words: Ipv6Words): string | null => {
   for (const rule of IPV6_RULES) {
     const reason = rule(words);
 
@@ -176,55 +151,53 @@ const classifyIpv6Words = (words: readonly number[]): string | null => {
 /** Returns a reason string if `address` is in a blocked range, or `null` if globally routable. */
 export const classifyBlockedIp = (address: string): string | null => {
   if (isIPv4(address)) {
-    const parts = parseIpv4(address);
-
-    return parts ? classifyIpv4Octets(parts) : "invalid-ip";
+    return classifyIpv4Octets(parseValidIpv4(address));
   }
 
-  if (isIPv6(address)) {
-    const words = parseIpv6Words(address);
+  const zoneIdx = address.indexOf("%");
+  const stripped = zoneIdx === -1 ? address : address.slice(0, zoneIdx);
 
-    return words ? classifyIpv6Words(words) : "invalid-ip";
+  if (isIPv6(stripped)) {
+    return classifyIpv6Words(parseValidIpv6Words(address));
   }
 
   return "invalid-ip";
 };
 
-const defaultLookup = async (hostname: string): Promise<LookupAddress[]> => {
-  const results = await dnsLookup(hostname, { all: true, order: "verbatim" });
+const defaultLookup = async (hostname: string): Promise<LookupAddress[]> =>
+  dnsLookup(hostname, { all: true, order: "verbatim" });
 
-  return results.map((r) => ({ address: r.address, family: r.family === 6 ? 6 : 4 }));
-};
-
-const extractEndpointHostname = (endpoint: string): string => {
+const extractEndpointHostname = (endpoint: string): Result.Result<string, BlockedEndpointError> => {
   let url: URL | null = null;
 
   try {
     url = new URL(endpoint);
   } catch {
-    throw new BlockedEndpointError("invalid-url", `endpoint is not a valid URL: ${endpoint}`);
+    return Result.fail(
+      new BlockedEndpointError("invalid-url", `endpoint is not a valid URL: ${endpoint}`),
+    );
   }
 
   if (!ALLOWED_PROTOCOLS.has(url.protocol)) {
-    throw new BlockedEndpointError("protocol", `endpoint protocol ${url.protocol} is not allowed (only http, https)`);
+    return Result.fail(
+      new BlockedEndpointError(
+        "protocol",
+        `endpoint protocol ${url.protocol} is not allowed (only http, https)`,
+      ),
+    );
   }
 
-  const hostname =
+  return Result.succeed(
     url.hostname.startsWith("[") && url.hostname.endsWith("]")
       ? url.hostname.slice(1, -1)
-      : url.hostname;
-
-  if (hostname.length === 0) {
-    throw new BlockedEndpointError("invalid-url", "endpoint has no host");
-  }
-
-  return hostname;
+      : url.hostname,
+  );
 };
 
 const verifyResolvedAddresses = async (
   hostname: string,
   lookup: (host: string) => Promise<LookupAddress[]>,
-): Promise<readonly LookupAddress[]> => {
+): Promise<Result.Result<readonly LookupAddress[], BlockedEndpointError>> => {
   let addresses: LookupAddress[] = [];
 
   try {
@@ -233,25 +206,34 @@ const verifyResolvedAddresses = async (
     // Fail closed: refuse dispatch when destination cannot be verified.
     const message = error instanceof Error ? error.message : String(error);
 
-    throw new BlockedEndpointError("unresolvable", `failed to resolve endpoint hostname ${hostname}: ${message}`);
+    return Result.fail(
+      new BlockedEndpointError(
+        "unresolvable",
+        `failed to resolve endpoint hostname ${hostname}: ${message}`,
+      ),
+    );
   }
 
   if (addresses.length === 0) {
-    throw new BlockedEndpointError("unresolvable", `hostname ${hostname} has no DNS records`);
+    return Result.fail(
+      new BlockedEndpointError("unresolvable", `hostname ${hostname} has no DNS records`),
+    );
   }
 
   for (const addr of addresses) {
     const reason = classifyBlockedIp(addr.address);
 
     if (reason !== null) {
-      throw new BlockedEndpointError(
-        reason,
-        `endpoint ${hostname} resolves to ${addr.address} which is in a blocked range (${reason})`,
+      return Result.fail(
+        new BlockedEndpointError(
+          reason,
+          `endpoint ${hostname} resolves to ${addr.address} which is in a blocked range (${reason})`,
+        ),
       );
     }
   }
 
-  return addresses;
+  return Result.succeed(addresses);
 };
 
 export type ResolvedWebhookEndpoint = {
@@ -259,22 +241,33 @@ export type ResolvedWebhookEndpoint = {
   readonly addresses: readonly LookupAddress[];
 };
 
-/** Validates a webhook endpoint and returns the resolved addresses for IP-pinned dispatch. */
-export const resolveSafeWebhookEndpoint = async (
+/** Validates a webhook endpoint and returns a typed Result for callers that record failures. */
+export const resolveSafeWebhookEndpointResult = async (
   endpoint: string,
   options: WebhookEndpointCheckOptions = {},
-): Promise<ResolvedWebhookEndpoint> => {
-  const hostname = extractEndpointHostname(endpoint);
+): Promise<Result.Result<ResolvedWebhookEndpoint, BlockedEndpointError>> => {
+  const hostnameResult = extractEndpointHostname(endpoint);
+
+  if (Result.isFailure(hostnameResult)) {
+    return Result.fail(hostnameResult.failure);
+  }
+
+  const hostname = hostnameResult.success;
   const url = new URL(endpoint);
 
   if (options.allowPrivateNetworks === true) {
-    return { url, addresses: [] };
+    return Result.succeed({ url, addresses: [] });
   }
 
   const lowerHost = hostname.toLowerCase();
 
   if (BLOCKED_HOSTNAMES.has(lowerHost) || lowerHost.endsWith(".localhost")) {
-    throw new BlockedEndpointError("blocked-hostname", `endpoint hostname ${hostname} resolves to loopback`);
+    return Result.fail(
+      new BlockedEndpointError(
+        "blocked-hostname",
+        `endpoint hostname ${hostname} resolves to loopback`,
+      ),
+    );
   }
 
   const ipVersion = isIP(hostname);
@@ -283,15 +276,41 @@ export const resolveSafeWebhookEndpoint = async (
     const reason = classifyBlockedIp(hostname);
 
     if (reason !== null) {
-      throw new BlockedEndpointError(reason, `endpoint IP ${hostname} is in a blocked range (${reason})`);
+      return Result.fail(
+        new BlockedEndpointError(
+          reason,
+          `endpoint IP ${hostname} is in a blocked range (${reason})`,
+        ),
+      );
     }
 
-    return { url, addresses: [{ address: hostname, family: ipVersion === 6 ? 6 : 4 }] };
+    return Result.succeed({
+      url,
+      addresses: [{ address: hostname, family: ipVersion === 6 ? 6 : 4 }],
+    });
   }
 
-  const addresses = await verifyResolvedAddresses(hostname, options.lookup ?? defaultLookup);
+  const addressesResult = await verifyResolvedAddresses(hostname, options.lookup ?? defaultLookup);
 
-  return { url, addresses };
+  if (Result.isFailure(addressesResult)) {
+    return Result.fail(addressesResult.failure);
+  }
+
+  return Result.succeed({ url, addresses: addressesResult.success });
+};
+
+/** Validates a webhook endpoint and returns the resolved addresses for IP-pinned dispatch. */
+export const resolveSafeWebhookEndpoint = async (
+  endpoint: string,
+  options: WebhookEndpointCheckOptions = {},
+): Promise<ResolvedWebhookEndpoint> => {
+  const result = await resolveSafeWebhookEndpointResult(endpoint, options);
+
+  if (Result.isFailure(result)) {
+    throw result.failure;
+  }
+
+  return result.success;
 };
 
 /** Validates a webhook endpoint against SSRF ranges; no-op when `allowPrivateNetworks` is true. */

@@ -65,7 +65,7 @@ export class LocalFileSystemStorageAdapter implements StorageAdapter {
 
     const full = resolve(this.basePath, key);
 
-    if (!full.startsWith(`${this.basePath}/`) && full !== this.basePath) {
+    if (!full.startsWith(`${this.basePath}/`)) {
       throw new Error(`invalid storage key (escape attempt): ${key}`);
     }
 

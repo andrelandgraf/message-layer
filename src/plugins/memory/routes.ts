@@ -37,8 +37,18 @@ const toErrorResponse = (c: HttpRouteContext, error: Error): Response => {
   return c.json({ error: error.message, code: "ERROR" }, 500);
 };
 
-const handleCaughtError = (c: HttpRouteContext, error: Error | string): Response =>
-  error instanceof Error ? toErrorResponse(c, error) : c.json({ error, code: "ERROR" }, 500);
+const withMemoryErrorHandling = async (
+  c: HttpRouteContext,
+  fn: () => Promise<Response>,
+): Promise<Response> => {
+  try {
+    return await fn();
+  } catch (error) {
+    return error instanceof Error
+      ? toErrorResponse(c, error)
+      : c.json({ error: String(error), code: "ERROR" }, 500);
+  }
+};
 
 const collectSearchCandidates = async (
   ctx: PluginRuntimeContext,
@@ -79,35 +89,32 @@ const handleListMemory = async (
     return c.json({ error: "missing or invalid principal" }, 401);
   }
 
-  const streamId = c.req.query("streamId");
-  const promotedOnly = c.req.query("promoted") === "true";
+  return withMemoryErrorHandling(c, async () => {
+    const streamId = c.req.query("streamId");
+    const promotedOnly = c.req.query("promoted") === "true";
 
-  if (streamId !== undefined && streamId.length > 0) {
-    try {
+    if (streamId !== undefined && streamId.length > 0) {
       await ctx.service.assertCanReadStream(principal, streamId);
-    } catch (error) {
-      return handleCaughtError(c, error instanceof Error ? error : String(error));
+
+      const allUnits = await listMemoryRowsForStream(ctx, principal.orgId, streamId);
+      const units = promotedOnly ? allUnits.filter((u) => u.promoted) : allUnits;
+
+      return c.json({ units });
     }
 
-    const allUnits = await listMemoryRowsForStream(ctx, principal.orgId, streamId);
-    const units = promotedOnly ? allUnits.filter((u) => u.promoted) : allUnits;
+    if (!promotedOnly) {
+      return c.json(
+        { error: "either streamId or promoted=true is required", code: "VALIDATION" },
+        400,
+      );
+    }
+
+    await assertActorInOrg(ctx, principal);
+
+    const units = await listPromotedMemoryRows(ctx, principal.orgId);
 
     return c.json({ units });
-  }
-
-  if (!promotedOnly) {
-    return c.json({ error: "either streamId or promoted=true is required", code: "VALIDATION" }, 400);
-  }
-
-  try {
-    await assertActorInOrg(ctx, principal);
-  } catch (error) {
-    return handleCaughtError(c, error instanceof Error ? error : String(error));
-  }
-
-  const units = await listPromotedMemoryRows(ctx, principal.orgId);
-
-  return c.json({ units });
+  });
 };
 
 const handleSearchMemory = async (
@@ -120,38 +127,36 @@ const handleSearchMemory = async (
     return c.json({ error: "missing or invalid principal" }, 401);
   }
 
-  const q = (c.req.query("q") ?? "").trim();
+  return withMemoryErrorHandling(c, async () => {
+    const q = (c.req.query("q") ?? "").trim();
 
-  if (q.length === 0) {
-    return c.json({ error: "q is required", code: "VALIDATION" }, 400);
-  }
+    if (q.length === 0) {
+      return c.json({ error: "q is required", code: "VALIDATION" }, 400);
+    }
 
-  const limit = clampLimit(c.req.query("limit"));
+    const limit = clampLimit(c.req.query("limit"));
 
-  try {
     await assertActorInOrg(ctx, principal);
-  } catch (error) {
-    return handleCaughtError(c, error instanceof Error ? error : String(error));
-  }
 
-  const candidates = await collectSearchCandidates(ctx, principal, c.req.query("streamId"));
-  const queryTokens = tokenize(q);
+    const candidates = await collectSearchCandidates(ctx, principal, c.req.query("streamId"));
+    const queryTokens = tokenize(q);
 
-  const ranked = candidates
-    .flatMap((unit) => {
-      const score = scoreUnit(unit, queryTokens);
+    const ranked = candidates
+      .flatMap((unit) => {
+        const score = scoreUnit(unit, queryTokens);
 
-      return score > 0 ? [{ unit, score }] : [];
-    })
-    .toSorted((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map(({ unit, score }) => ({
-      unit,
-      score: Number(score.toFixed(3)),
-      highlights: highlightMatches(unit.canonicalText, queryTokens),
-    }));
+        return score > 0 ? [{ unit, score }] : [];
+      })
+      .toSorted((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map(({ unit, score }) => ({
+        unit,
+        score: Number(score.toFixed(3)),
+        highlights: highlightMatches(unit.canonicalText, queryTokens),
+      }));
 
-  return c.json({ query: q, hits: ranked });
+    return c.json({ query: q, hits: ranked });
+  });
 };
 
 const handleGetMemory = async (
@@ -164,22 +169,20 @@ const handleGetMemory = async (
     return c.json({ error: "missing or invalid principal" }, 401);
   }
 
-  const memoryId = c.req.param("memoryId");
-  const unit = await loadMemoryById(ctx, principal.orgId, memoryId);
+  return withMemoryErrorHandling(c, async () => {
+    const memoryId = c.req.param("memoryId");
+    const unit = await loadMemoryById(ctx, principal.orgId, memoryId);
 
-  if (unit === null) {
-    return c.json({ error: "not found", code: "NOT_FOUND" }, 404);
-  }
+    if (unit === null) {
+      return c.json({ error: "not found", code: "NOT_FOUND" }, 404);
+    }
 
-  try {
     await (unit.promoted
       ? assertActorInOrg(ctx, principal)
       : ctx.service.assertCanReadStream(principal, unit.sourceStreamId, unit.sourceStreamType));
-  } catch (error) {
-    return handleCaughtError(c, error instanceof Error ? error : String(error));
-  }
 
-  return c.json({ unit });
+    return c.json({ unit });
+  });
 };
 
 const handlePromoteMemory = async (
@@ -192,43 +195,43 @@ const handlePromoteMemory = async (
     return c.json({ error: "missing or invalid principal" }, 401);
   }
 
-  const memoryId = c.req.param("memoryId");
-  const unit = await loadMemoryById(ctx, principal.orgId, memoryId);
+  return withMemoryErrorHandling(c, async () => {
+    await assertActorInOrg(ctx, principal);
 
-  if (unit === null) {
-    return c.json({ error: "not found", code: "NOT_FOUND" }, 404);
-  }
+    const memoryId = c.req.param("memoryId");
+    const unit = await loadMemoryById(ctx, principal.orgId, memoryId);
 
-  if (unit.promoted) {
-    return c.json({ unit });
-  }
+    if (unit === null) {
+      return c.json({ error: "not found", code: "NOT_FOUND" }, 404);
+    }
 
-  const rawBodyText = await c.req.text();
-  const bodyText = rawBodyText.trim();
+    if (unit.promoted) {
+      return c.json({ unit });
+    }
 
-  const decoded =
-    bodyText.length === 0
-      ? Result.succeed({ summary: undefined })
-      : Schema.decodeResult(Schema.fromJsonString(PromoteBodySchema))(bodyText);
+    const rawBodyText = await c.req.text();
+    const bodyText = rawBodyText.trim();
 
-  if (Result.isFailure(decoded)) {
-    return c.json({ error: formatSchemaError(decoded.failure), code: "VALIDATION" }, 400);
-  }
+    const decoded =
+      bodyText.length === 0
+        ? Result.succeed({ summary: undefined })
+        : Schema.decodeResult(Schema.fromJsonString(PromoteBodySchema))(bodyText);
 
-  try {
+    if (Result.isFailure(decoded)) {
+      return c.json({ error: formatSchemaError(decoded.failure), code: "VALIDATION" }, 400);
+    }
+
     await ctx.service.recordMemoryPromotion(principal, {
       memoryId,
       sourceStreamId: unit.sourceStreamId,
       sourceStreamType: unit.sourceStreamType,
       summary: decoded.success.summary,
     });
-  } catch (error) {
-    return handleCaughtError(c, error instanceof Error ? error : String(error));
-  }
 
-  const updated = await loadMemoryById(ctx, principal.orgId, memoryId);
+    const updated = await loadMemoryById(ctx, principal.orgId, memoryId);
 
-  return c.json({ unit: updated ?? unit });
+    return c.json({ unit: updated ?? unit });
+  });
 };
 
 export const registerMemoryRoutes = (ctx: PluginRuntimeContext): void => {

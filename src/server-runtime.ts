@@ -1,7 +1,7 @@
 import { createServer } from "node:http";
 import type { Server as HttpServer, RequestListener } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
-import { Exit, Predicate, Schema, Scope } from "effect";
+import { Effect, Exit, Predicate, Schema, Scope } from "effect";
 import { loadServerConfig } from "./config.js";
 import type { ServerConfig } from "./config.js";
 import { connect } from "./db.js";
@@ -114,6 +114,23 @@ const createHttpServer = (nodeHandler: RequestListener): HttpServer =>
     nodeHandler(req, res);
   });
 
+export const isUnclaimedUpgradeSocket = (socket: {
+  readonly destroyed: boolean;
+  readonly writable: boolean;
+  readonly bytesWritten?: unknown;
+  readonly listenerCount: (event: string) => number;
+}): boolean => {
+  const bytesWritten =
+    "bytesWritten" in socket && Predicate.isNumber(socket.bytesWritten) ? socket.bytesWritten : 0;
+
+  return (
+    !socket.destroyed &&
+    socket.writable &&
+    bytesWritten === 0 &&
+    socket.listenerCount("data") === 0
+  );
+};
+
 const attachUnclaimedUpgradeFallback = (httpServer: HttpServer): void => {
   // Only intercept upgrades when a plugin registered an upgrade listener; otherwise Node serves
   // requests with headers like `Upgrade: h2c` as normal HTTP.
@@ -124,17 +141,7 @@ const attachUnclaimedUpgradeFallback = (httpServer: HttpServer): void => {
   // Close upgrade sockets that no plugin claimed so clients fail fast instead of hanging.
   httpServer.on("upgrade", (_req, socket) => {
     setImmediate(() => {
-      const bytesWritten =
-        "bytesWritten" in socket && Predicate.isNumber(socket.bytesWritten)
-          ? socket.bytesWritten
-          : 0;
-
-      if (
-        !socket.destroyed &&
-        socket.writable &&
-        bytesWritten === 0 &&
-        socket.listenerCount("data") === 0
-      ) {
+      if (isUnclaimedUpgradeSocket(socket)) {
         socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
         socket.destroy();
       }
@@ -142,7 +149,7 @@ const attachUnclaimedUpgradeFallback = (httpServer: HttpServer): void => {
   });
 };
 
-const resolveBoundPort = (httpServer: HttpServer, fallbackPort: number): number => {
+export const resolveBoundPort = (httpServer: HttpServer, fallbackPort: number): number => {
   const address = httpServer.address();
 
   return address !== null &&
@@ -152,6 +159,26 @@ const resolveBoundPort = (httpServer: HttpServer, fallbackPort: number): number 
     ? address.port
     : fallbackPort;
 };
+
+export const createServerMainProgram = (options?: StartServerOptions) =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const server = yield* Effect.acquireRelease(
+        Effect.promise(async () => startServer(options)),
+        (running) => Effect.promise(async () => running.close()),
+      );
+
+      const wsEnabled = server.config.plugins.some((plugin) =>
+        Predicate.isString(plugin) ? plugin === "websocket" : plugin.name === "websocket",
+      );
+
+      yield* Effect.logInfo(
+        `message-layer listening on ${server.address} adapter=${server.config.storage.adapter} ws=${wsEnabled ? "on" : "off"}`,
+      );
+
+      return yield* Effect.never;
+    }),
+  );
 
 export const startServer = async (options: StartServerOptions = {}): Promise<RunningServer> => {
   const env = options.env ?? process.env;

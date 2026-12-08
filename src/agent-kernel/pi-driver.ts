@@ -4,14 +4,20 @@ import type {
   AuthStorage,
   ModelRegistry,
 } from "@mariozechner/pi-coding-agent";
-import type { AgentSessionDriver, AgentSessionHandle, KernelSessionEvent } from "./types.js";
+import type {
+  AgentSessionDriver,
+  AgentSessionHandle,
+  KernelSessionEvent,
+  ToolCallGateEvent,
+  ToolCallGateResult,
+} from "./types.js";
 
 type PiRegistryFactories = {
   readonly AuthStorage: typeof AuthStorage;
   readonly ModelRegistry: typeof ModelRegistry;
 };
 
-const toKernelSessionEvent = (event: AgentSessionEvent): KernelSessionEvent | null => {
+export const toKernelSessionEvent = (event: AgentSessionEvent): KernelSessionEvent | null => {
   switch (event.type) {
     case "agent_start":
     case "turn_start":
@@ -52,7 +58,7 @@ const toKernelSessionEvent = (event: AgentSessionEvent): KernelSessionEvent | nu
   }
 };
 
-const buildSessionHandle = (
+export const buildSessionHandle = (
   piMod: PiRegistryFactories,
   session: AgentSession,
 ): AgentSessionHandle => ({
@@ -117,6 +123,31 @@ const buildSessionHandle = (
   },
 });
 
+export const mapPiToolCallEvent = (event: {
+  readonly toolName: string;
+  readonly toolCallId: string;
+  readonly input?: unknown;
+}): ToolCallGateEvent => ({
+  toolName: event.toolName,
+  toolCallId: event.toolCallId,
+  args: "input" in event ? event.input : undefined,
+});
+
+export const createToolCallExtension =
+  (onToolCall: Parameters<AgentSessionDriver["createSession"]>[0]["onToolCall"]) =>
+  (pi: {
+    readonly on: (
+      event: "tool_call",
+      handler: (event: {
+        readonly toolName: string;
+        readonly toolCallId: string;
+        readonly input?: unknown;
+      }) => Promise<ToolCallGateResult>,
+    ) => void;
+  }): void => {
+    pi.on("tool_call", async (event) => onToolCall(mapPiToolCallEvent(event)));
+  };
+
 /**
  * Lazy-loaded driver for `@mariozechner/pi-coding-agent` so the core
  * `message-layer` package carries no hard runtime dependency on Pi packages.
@@ -129,17 +160,7 @@ export const createPiSessionDriver = (): AgentSessionDriver => ({
 
     const resourceLoader = new piMod.DefaultResourceLoader({
       cwd,
-      extensionFactories: [
-        (pi) => {
-          pi.on("tool_call", async (event) =>
-            onToolCall({
-              toolName: event.toolName,
-              toolCallId: event.toolCallId,
-              args: "input" in event ? event.input : undefined,
-            }),
-          );
-        },
-      ],
+      extensionFactories: [createToolCallExtension(onToolCall)],
     });
 
     await resourceLoader.reload();

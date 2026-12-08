@@ -15,14 +15,14 @@ export const stableJson = (input: SerializableValue): string => {
     return JSON.stringify(null);
   }
 
-  if (!Predicate.isObject(input)) {
-    return JSON.stringify(input);
-  }
-
   if (Array.isArray(input)) {
     const items: readonly SerializableValue[] = input;
 
     return `[${items.map((v) => stableJson(v)).join(",")}]`;
+  }
+
+  if (!Predicate.isObject(input)) {
+    return JSON.stringify(input);
   }
 
   const recordEntries: readonly [string, SerializableValue][] = Object.entries(input);
@@ -109,14 +109,5 @@ export const decodeStrictBase64 = (
   return Effect.succeed(Buffer.from(cleaned, "base64"));
 };
 
-export const sanitizeDispositionFilename = (name: string): string => {
-  let out = "";
-
-  for (const ch of name) {
-    const code = ch.codePointAt(0) ?? 0;
-
-    out += code < 0x20 || ch === '"' || ch === "\\" ? "_" : ch;
-  }
-
-  return out;
-};
+export const sanitizeDispositionFilename = (name: string): string =>
+  Array.from(name, (ch) => (ch < " " || ch === '"' || ch === "\\" ? "_" : ch)).join("");

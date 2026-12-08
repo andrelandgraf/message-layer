@@ -141,6 +141,10 @@ export const parseJsonValueResult = <A, I>(
   return { ok: false, message: formatSchemaError(result.failure) };
 };
 
+export const formatIssuePathSegment = (
+  segment: PropertyKey | { readonly key: PropertyKey },
+): string => (Predicate.isObject(segment) ? String(segment.key) : String(segment));
+
 export const formatSchemaError = (error: Schema.SchemaError): string => {
   const formatted = SchemaIssue.makeFormatterStandardSchemaV1()(error.issue);
 
@@ -149,15 +153,7 @@ export const formatSchemaError = (error: Schema.SchemaError): string => {
       const path =
         issue.path === undefined || issue.path.length === 0
           ? ""
-          : issue.path
-              .map((segment) =>
-                Predicate.isString(segment) ||
-                Predicate.isNumber(segment) ||
-                Predicate.isSymbol(segment)
-                  ? String(segment)
-                  : String(segment.key),
-              )
-              .join(".");
+          : issue.path.map(formatIssuePathSegment).join(".");
 
       return path.length > 0 ? `${path}: ${issue.message}` : issue.message;
     })

@@ -69,7 +69,7 @@ type ConnectionContext = {
   readonly send: SendFrame;
 };
 
-const rawDataToString = (raw: RawData): string => {
+export const rawDataToString = (raw: RawData): string => {
   if (Predicate.isString(raw)) {
     return raw;
   }
@@ -85,7 +85,7 @@ const rawDataToString = (raw: RawData): string => {
   return Buffer.from(raw).toString("utf8");
 };
 
-const extractPrincipal = (req: IncomingMessage, url: URL): Principal | null => {
+export const extractPrincipal = (req: IncomingMessage, url: URL): Principal | null => {
   const headerValue = req.headers["x-principal"];
   const headerStr = Array.isArray(headerValue) ? headerValue[0] : headerValue;
   const fromHeader = parsePrincipalHeader(headerStr);
@@ -274,6 +274,23 @@ const handleIncomingMessage = async (ctx: ConnectionContext, raw: RawData): Prom
   await handleSubscribe(ctx, msg);
 };
 
+export const sendFrameSafe = (
+  ws: Pick<WebSocket, "readyState" | "OPEN" | "send" | "close">,
+  frame: WsServerFrame,
+  cleanup: () => void,
+): void => {
+  if (ws.readyState !== ws.OPEN) {
+    return;
+  }
+
+  try {
+    ws.send(JSON.stringify(frame));
+  } catch {
+    cleanup();
+    ws.close();
+  }
+};
+
 const handleConnection = (
   ws: WebSocket,
   principal: Principal,
@@ -291,16 +308,7 @@ const handleConnection = (
   };
 
   const send: SendFrame = (frame) => {
-    if (ws.readyState !== ws.OPEN) {
-      return;
-    }
-
-    try {
-      ws.send(JSON.stringify(frame));
-    } catch {
-      cleanup();
-      ws.close();
-    }
+    sendFrameSafe(ws, frame, cleanup);
   };
 
   const ctx: ConnectionContext = { principal, service, bus, subscriptions, send };
@@ -353,10 +361,8 @@ export const attachWebSocketServer = (
       httpServer.off("upgrade", onUpgrade);
 
       for (const client of wss.clients) {
-        try {
+        if (client.readyState === client.OPEN || client.readyState === client.CONNECTING) {
           client.close(1000, "server closing");
-        } catch {
-          // Socket may already be closing or closed.
         }
       }
 

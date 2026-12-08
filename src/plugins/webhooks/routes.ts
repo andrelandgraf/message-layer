@@ -69,6 +69,16 @@ const errorResponse = (error: Error): Response => {
   return Response.json({ error: error.message, code: "ERROR" }, { status: 400 });
 };
 
+const withWebhookErrorHandling = async (fn: () => Promise<Response>): Promise<Response> => {
+  try {
+    return await fn();
+  } catch (error) {
+    return error instanceof Error
+      ? errorResponse(error)
+      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
+  }
+};
+
 type WebhookRouteConfig = {
   readonly mountPath: string;
   readonly defaultSecret: string | null;
@@ -86,7 +96,7 @@ const handleCreateSubscription = async (
     return c.json({ error: "missing or invalid principal", code: "UNAUTHORIZED" }, 401);
   }
 
-  try {
+  return withWebhookErrorHandling(async () => {
     await assertPrincipalInOrg(principal, ctx);
 
     if (!(await hasCapability(principal, "webhook:subscribe", ctx))) {
@@ -124,11 +134,7 @@ const handleCreateSubscription = async (
     );
 
     return c.json({ subscriptionId: id });
-  } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
+  });
 };
 
 const handleListSubscriptions = async (
@@ -141,7 +147,7 @@ const handleListSubscriptions = async (
     return c.json({ error: "missing or invalid principal", code: "UNAUTHORIZED" }, 401);
   }
 
-  try {
+  return withWebhookErrorHandling(async () => {
     await assertPrincipalInOrg(principal, ctx);
 
     const includeDisabled =
@@ -180,11 +186,7 @@ const handleListSubscriptions = async (
         createdAt: row.created_at,
       })),
     });
-  } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
+  });
 };
 
 const handlePatchSubscription = async (
@@ -197,7 +199,7 @@ const handlePatchSubscription = async (
     return c.json({ error: "missing or invalid principal", code: "UNAUTHORIZED" }, 401);
   }
 
-  try {
+  return withWebhookErrorHandling(async () => {
     await assertPrincipalInOrg(principal, ctx);
 
     const body = decodeJsonStringOrThrow(UpdateSubscriptionBodySchema, await c.req.text());
@@ -226,11 +228,7 @@ const handlePatchSubscription = async (
     ]);
 
     return c.json({ ok: true });
-  } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
+  });
 };
 
 export const registerWebhookRoutes = (

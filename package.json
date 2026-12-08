@@ -89,6 +89,7 @@
     "prepublishOnly": "pnpm run build",
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
+    "test:live:neon": "vitest run --include 'tests/live/**/*.test.ts' --exclude ''",
     "test:oracles": "vitest run tests/oracles",
     "oracle:gaps": "oracle-gaps --package . --source src/plugins/webhook-ssrf-guard.ts",
     "test:watch": "vitest",

@@ -195,10 +195,6 @@ export const principalTokenAuthPlugin = (
       capturedEnv = ctx.env;
 
       ctx.wrapFetch((handler) => async (request, ...args) => {
-        if (!(request instanceof Request)) {
-          return handler(request, ...args);
-        }
-
         const outcome = await handleHttpAuth(request, cfg, ctx.env);
 
         if (outcome.kind === "reject") {

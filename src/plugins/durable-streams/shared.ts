@@ -2,6 +2,8 @@ import { Result, Schema } from "effect";
 import { JsonRecordSchema, formatSchemaError } from "../../core/schemas.js";
 import type { JsonObject } from "../../core/schemas.js";
 import { SqlDecodeError } from "../../db.js";
+import type { HttpRouteContext } from "../../http/app.js";
+import { parsePrincipalHeader } from "../../http/helpers.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
 import { PermissionError, StreamTypeSchema, ValidationError } from "../../types.js";
 import type { Principal } from "../../types.js";
@@ -25,6 +27,7 @@ export const CommitBodySchema = Schema.Struct({
   idempotencyKey: Schema.optional(
     Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(120)),
   ),
+  autoRequestOnDeny: Schema.optional(Schema.Boolean),
 });
 
 export const StreamStatusSchema = Schema.Literals(["open", "closed", "committed"]);
@@ -131,6 +134,28 @@ export const durableStreamErrorResponse = (error: Error): Response => {
   }
 
   return Response.json({ error: error.message, code: "ERROR" }, { status: 400 });
+};
+
+export const withDurablePrincipal = async (
+  c: HttpRouteContext,
+  ctx: PluginRuntimeContext,
+  fn: (principal: Principal) => Promise<Response>,
+): Promise<Response> => {
+  const principal = parsePrincipalHeader(c.req.header("x-principal"));
+
+  if (principal === null) {
+    return c.json({ error: "missing or invalid principal", code: "UNAUTHORIZED" }, 401);
+  }
+
+  try {
+    await assertPrincipalInOrg(principal, ctx);
+
+    return await fn(principal);
+  } catch (error) {
+    return error instanceof Error
+      ? durableStreamErrorResponse(error)
+      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
+  }
 };
 
 export class StreamWaiterRegistry {

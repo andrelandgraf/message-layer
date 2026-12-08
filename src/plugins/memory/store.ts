@@ -85,6 +85,20 @@ export const listPromotedMemoryRows = async (
   return rows.map((row) => mapRow(row, sources.get(row.id) ?? []));
 };
 
+export const loadSourceMessageIdsForOne = async (
+  ctx: PluginRuntimeContext,
+  memoryId: string,
+): Promise<string[]> => {
+  const res = await ctx.service.db.query(
+    "SELECT memory_id, message_id FROM memory_source_messages WHERE memory_id=? ORDER BY created_at ASC",
+    [memoryId],
+  );
+
+  return decodeSqlRows(SourceMessageRowSchema, res.rows, "memory_source_messages").map(
+    (row) => row.message_id,
+  );
+};
+
 export const loadMemoryById = async (
   ctx: PluginRuntimeContext,
   orgId: string,
@@ -101,9 +115,7 @@ export const loadMemoryById = async (
     return null;
   }
 
-  const sources = await loadSourceMessageIds(ctx, [memoryId]);
-
-  return mapRow(row, sources.get(memoryId) ?? []);
+  return mapRow(row, await loadSourceMessageIdsForOne(ctx, memoryId));
 };
 
 export const resolveSourceStream = async (

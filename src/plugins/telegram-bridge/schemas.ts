@@ -83,6 +83,13 @@ export const TelegramBridgeSetupRowSchema = Schema.Struct({
 
 export type TelegramBridgeSetupRow = typeof TelegramBridgeSetupRowSchema.Type;
 
+export const ActiveTelegramSetupRowSchema = Schema.Struct({
+  ...TelegramBridgeSetupRowSchema.fields,
+  bound_chat_id: Schema.String,
+});
+
+export type ActiveTelegramSetupRow = typeof ActiveTelegramSetupRowSchema.Type;
+
 export const MessagePartRowSchema = Schema.Struct({
   part_type: Schema.String,
   payload_json: Schema.Union([Schema.String, JsonRecordSchema, Schema.Null]),

@@ -105,10 +105,12 @@ export class AuditService extends Context.Service<
         createdAt: row.created_at,
       }));
 
+      const filterActorId = options.actorId;
+
       const filtered =
-        options.actorId === undefined || options.actorId.length === 0
+        filterActorId === undefined || filterActorId.length === 0
           ? all
-          : all.filter((row) => actorAppearsIn(row, options.actorId ?? ""));
+          : all.filter((row) => actorAppearsIn(row, filterActorId));
 
       if (options.limit !== undefined && options.limit > 0 && filtered.length > options.limit) {
         return filtered.slice(-options.limit);

@@ -20,7 +20,7 @@ import type { MemoryUnit } from "./schemas.js";
 import {
   hydrateTextParts,
   loadMemoryById,
-  loadSourceMessageIds,
+  loadSourceMessageIdsForOne,
   resolveSourceStream,
 } from "./store.js";
 import type { ResolvedStream } from "./store.js";
@@ -120,9 +120,9 @@ const upsertCandidateUnit = async (
     existing.id,
   ]);
 
-  const sources = await loadSourceMessageIds(ctx, [existing.id]);
+  const sources = await loadSourceMessageIdsForOne(ctx, existing.id);
 
-  return mapRow({ ...existing, updated_at: input.now }, sources.get(existing.id) ?? []);
+  return mapRow({ ...existing, updated_at: input.now }, sources);
 };
 
 export const ingestMessageAppended = async (

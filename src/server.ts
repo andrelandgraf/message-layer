@@ -1,24 +1,19 @@
+import { pathToFileURL } from "node:url";
 import { NodeRuntime } from "@effect/platform-node";
-import { Effect, Predicate } from "effect";
-import { startServer } from "./server-runtime.js";
+import { createServerMainProgram } from "./server-runtime.js";
 
-const program = Effect.scoped(
-  Effect.gen(function* () {
-    const server = yield* Effect.acquireRelease(
-      Effect.promise(async () => startServer()),
-      (running) => Effect.promise(async () => running.close()),
-    );
+export const runServerCli = (
+  entryUrl: string = import.meta.url,
+  argvEntry: string | undefined = process.argv[1],
+  runMain: typeof NodeRuntime.runMain = NodeRuntime.runMain,
+): boolean => {
+  if (argvEntry === undefined || pathToFileURL(argvEntry).href !== entryUrl) {
+    return false;
+  }
 
-    const wsEnabled = server.config.plugins.some((plugin) =>
-      Predicate.isString(plugin) ? plugin === "websocket" : plugin.name === "websocket",
-    );
+  runMain(createServerMainProgram());
 
-    yield* Effect.logInfo(
-      `message-layer listening on ${server.address} adapter=${server.config.storage.adapter} ws=${wsEnabled ? "on" : "off"}`,
-    );
+  return true;
+};
 
-    return yield* Effect.never;
-  }),
-);
-
-NodeRuntime.runMain(program);
+runServerCli();

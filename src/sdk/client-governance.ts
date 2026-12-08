@@ -183,7 +183,7 @@ export const registerCommandOp = async (
     method: "POST",
     body: {
       name: input.name,
-      description: input.description ?? null,
+      description: input.description,
       argsSchema: input.argsSchema ?? {},
       channelId: input.channelId ?? null,
     },
