@@ -162,12 +162,6 @@ const deleteOrgOp = (deps: OrgDeps) =>
       });
     }
 
-    const orgRow = yield* deps.db.queryOne("SELECT id FROM organizations WHERE id=?", [orgId]);
-
-    if (orgRow === null) {
-      return yield* ResourceNotFoundError.make({ message: `org not found: ${orgId}` });
-    }
-
     const deletedAt = yield* deps.clockId.nowIso;
     const deletedCounts = yield* deps.db.tx((tx) => deleteOrgRowsInTx(tx, orgId));
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { Predicate } from "effect";
+import { Predicate, Result } from "effect";
 import type { PluginRuntimeContext } from "../../plugins.js";
 import { NotFoundError, PermissionError } from "../../types.js";
 import type { DomainEvent } from "../../types.js";
@@ -8,18 +8,19 @@ import {
   decryptToken,
   deriveEncryptionKey,
   extractTelegramResult,
+  runTelegramStep,
   telegramCall,
 } from "./crypto-api.js";
 import {
+  ActiveTelegramSetupRowSchema,
   MessagePartRowSchema,
-  TelegramBridgeSetupRowSchema,
   TelegramSendMessageResultSchema,
   composeTelegramText,
 } from "./schemas.js";
-import type { TelegramBridgeSetupRow } from "./schemas.js";
+import type { ActiveTelegramSetupRow } from "./schemas.js";
 
 type OutboundDeliveryParams = {
-  readonly setup: TelegramBridgeSetupRow;
+  readonly setup: ActiveTelegramSetupRow;
   readonly event: DomainEvent;
   readonly messageId: string;
   readonly channelId: string;
@@ -36,7 +37,7 @@ const dispatchOutboundTelegramMessage = async (
 ): Promise<void> => {
   const { setup } = params;
 
-  try {
+  const outcome = await runTelegramStep(async () => {
     const token = decryptToken(setup.bot_token_encrypted, params.encryptionKey);
 
     const responsePayload = await telegramCall({
@@ -59,8 +60,10 @@ const dispatchOutboundTelegramMessage = async (
        WHERE setup_id=? AND source_message_id=?`,
       [String(sent.message_id), new Date().toISOString(), setup.id, params.messageId],
     );
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+  });
+
+  if (Result.isFailure(outcome)) {
+    const reason = outcome.failure.message;
 
     await ctx.db.query(
       `UPDATE telegram_bridge_outbound_deliveries
@@ -80,10 +83,6 @@ const deliverToSingleSetup = async (
   params: OutboundDeliveryParams,
 ): Promise<void> => {
   const { setup } = params;
-
-  if (setup.bound_chat_id === null) {
-    return;
-  }
 
   try {
     await ctx.service.assertCanReadStream(
@@ -161,7 +160,7 @@ export const deliverOutboundTelegramEvent = async (
     [event.orgId, channelId],
   );
 
-  const setups = decodeSqlRows(TelegramBridgeSetupRowSchema, res.rows, "telegram_bridge_setups");
+  const setups = decodeSqlRows(ActiveTelegramSetupRowSchema, res.rows, "telegram_bridge_setups");
 
   if (setups.length === 0) {
     return;

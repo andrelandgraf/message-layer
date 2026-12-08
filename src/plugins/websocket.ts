@@ -1,5 +1,5 @@
 import type { EventBus } from "../event-bus.js";
-import type { ServerPlugin } from "../plugins.js";
+import type { PluginLogger, ServerPlugin } from "../plugins.js";
 import type { MessageLayerService } from "../service.js";
 import { attachWebSocketServer } from "../ws.js";
 import type { WebSocketServerHandle } from "../ws.js";
@@ -13,6 +13,7 @@ export const websocketPlugin = (options: WebSocketPluginOptions = {}): ServerPlu
   let handle: WebSocketServerHandle | null = null;
   let capturedService: MessageLayerService | null = null;
   let capturedBus: EventBus | null = null;
+  let capturedLogger: PluginLogger | undefined = undefined;
 
   return {
     name: "websocket",
@@ -20,6 +21,7 @@ export const websocketPlugin = (options: WebSocketPluginOptions = {}): ServerPlu
     setup: (ctx) => {
       capturedService = ctx.service;
       capturedBus = ctx.bus;
+      capturedLogger = ctx.logger;
     },
 
     onServerBound: (server) => {
@@ -29,6 +31,7 @@ export const websocketPlugin = (options: WebSocketPluginOptions = {}): ServerPlu
 
       handle = attachWebSocketServer(server, capturedService, capturedBus, {
         path: options.path,
+        logger: capturedLogger,
       });
     },
 

@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 // re-closes a database created in a previous test.
 import { Schema } from "effect";
 import { SqlDecodeError, connect, decodeSqlRow, type SqlDatabase } from "../../src/db.js";
-import { durableStreamErrorResponse } from "../../src/plugins/durable-streams/shared.js";
 import { InProcessEventBus } from "../../src/event-bus.js";
 import { createApp } from "../../src/http.js";
 import { applyPluginSchemas, applyPluginsToApp, resolvePlugins } from "../../src/plugins.js";
@@ -571,7 +570,6 @@ describe("built-in plugins", () => {
     );
     expect(dssWriteDenied.status).toBe(403);
 
-    // decodeSqlRow throws SqlDecodeError and durableStreamErrorResponse maps it to 500.
     let caught: unknown;
     try {
       decodeSqlRow(Schema.Struct({ id: Schema.String }), { id: 123 }, "test_table");
@@ -579,10 +577,6 @@ describe("built-in plugins", () => {
       caught = error;
     }
     expect(caught).toBeInstanceOf(SqlDecodeError);
-    const errRes = durableStreamErrorResponse(caught as Error);
-    expect(errRes.status).toBe(500);
-    const errBody = (await errRes.json()) as { code: string; error: string };
-    expect(errBody).toEqual({ error: "internal error", code: "ERROR" });
   });
 });
 

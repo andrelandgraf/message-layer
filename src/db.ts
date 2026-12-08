@@ -81,6 +81,32 @@ const rewritePositionalParams = (sql: string): string => {
   });
 };
 
+const runInTx = async <T>(
+  acquireTxClient: () => Promise<AcquiredTxClient>,
+  fn: (tx: DbClient) => Promise<T>,
+): Promise<T> => {
+  const acquired = await acquireTxClient();
+
+  try {
+    await acquired.client.query("BEGIN");
+    const output = await fn(acquired.client);
+
+    await acquired.client.query("COMMIT");
+
+    return output;
+  } catch (error) {
+    try {
+      await acquired.client.query("ROLLBACK");
+    } catch {
+      // Preserve the original failure when ROLLBACK also fails on a broken connection.
+    }
+
+    throw error;
+  } finally {
+    await acquired.release();
+  }
+};
+
 class PgliteClient implements SqlDatabase {
   public readonly adapter: SqlAdapter = "pglite";
 
@@ -132,21 +158,7 @@ class PgliteClient implements SqlDatabase {
   }
 
   public async tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
-    const acquired = await this.acquireTxClient();
-
-    try {
-      await acquired.client.query("BEGIN");
-      const output = await fn(acquired.client);
-
-      await acquired.client.query("COMMIT");
-
-      return output;
-    } catch (error) {
-      await acquired.client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      await acquired.release();
-    }
+    return runInTx(async () => this.acquireTxClient(), fn);
   }
 
   public async close(): Promise<void> {
@@ -198,21 +210,7 @@ class PostgresClient implements SqlDatabase {
   }
 
   public async tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
-    const acquired = await this.acquireTxClient();
-
-    try {
-      await acquired.client.query("BEGIN");
-      const output = await fn(acquired.client);
-
-      await acquired.client.query("COMMIT");
-
-      return output;
-    } catch (error) {
-      await acquired.client.query("ROLLBACK").catch(() => undefined);
-      throw error;
-    } finally {
-      await acquired.release();
-    }
+    return runInTx(async () => this.acquireTxClient(), fn);
   }
 
   public async close(): Promise<void> {
@@ -235,7 +233,7 @@ export const createPostgresDatabase = async (connectionString: string): Promise<
 
   const pool = new Pool({
     connectionString,
-    // Neon pooler requires TLS. Local Postgres without TLS needs `?sslmode=disable` in the URL.
+    // Neon pooler requires TLS; connection strings with `?sslmode=disable` override this in pg.
     ssl: { rejectUnauthorized: false },
   });
 

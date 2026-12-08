@@ -30,7 +30,7 @@ const assertActorInOrg = async (
   return row.rows.length > 0;
 };
 
-const isVisibleToPrincipal = async (
+export const isVisibleToPrincipal = async (
   ctx: PluginRuntimeContext,
   principal: Principal,
   row: SearchDocumentRow,

@@ -1,7 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { Effect, Layer, Match, Predicate, Result, Schema } from "effect";
 import { FindMyWay, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
-import { TransportError } from "../core/errors.js";
 import type { MessageLayer } from "../core/facade.js";
 import type { MessageLayerServices } from "../core/layer.js";
 import type { JsonValue } from "../core/schemas.js";
@@ -244,13 +243,17 @@ export class MessageLayerHttpApp {
   }
 }
 
-const nodeRequestAbortSignals = new WeakMap<object, AbortSignal>();
+const nodeRequestAbortSignals = new Map<unknown, AbortSignal>();
 
 export const registerNodeRequestAbortSignal = (
   source: IncomingMessage,
   signal: AbortSignal,
-): void => {
+): (() => void) => {
   nodeRequestAbortSignals.set(source, signal);
+
+  return () => {
+    nodeRequestAbortSignals.delete(source);
+  };
 };
 
 export const toEffectWebHandler = (
@@ -261,32 +264,20 @@ export const toEffectWebHandler = (
       const request = yield* HttpServerRequest.HttpServerRequest;
       const context = yield* Effect.context<HttpServerRequest.HttpServerRequest>();
 
-      const response = yield* Effect.tryPromise({
-        try: async (fiberSignal) => {
-          const nodeSignal = Predicate.isObject(request.source)
-            ? nodeRequestAbortSignals.get(request.source)
-            : undefined;
+      const response = yield* Effect.promise(async (fiberSignal) => {
+        const nodeSignal = nodeRequestAbortSignals.get(request.source);
 
-          const signal =
-            nodeSignal === undefined ? fiberSignal : AbortSignal.any([fiberSignal, nodeSignal]);
+        const signal =
+          nodeSignal === undefined ? fiberSignal : AbortSignal.any([fiberSignal, nodeSignal]);
 
-          const webReqResult = HttpServerRequest.toWebResult(request, {
+        const webReq = Result.getOrThrow(
+          HttpServerRequest.toWebResult(request, {
             signal,
             context,
-          });
-
-          if (Result.isFailure(webReqResult)) {
-            throw webReqResult.failure;
-          }
-
-          return app.fetch(webReqResult.success);
-        },
-        catch: (cause) =>
-          TransportError.make({
-            operation: "http.to_effect_web_handler",
-            message: cause instanceof Error ? cause.message : String(cause),
-            cause,
           }),
+        );
+
+        return app.fetch(webReq);
       });
 
       return HttpServerResponse.fromWeb(response);

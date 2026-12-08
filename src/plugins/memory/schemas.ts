@@ -160,12 +160,11 @@ export const chunkIntoCandidates = (normalized: string): string[] => {
     return [normalized];
   }
 
-  const sentences = normalized
+  return normalized
     .split(/(?<=[.!?])\s+/gu)
     .map((s) => s.trim())
-    .filter((s) => s.length > 0);
-
-  return sentences.length === 0 ? [normalized] : sentences.slice(0, 8);
+    .filter((s) => s.length > 0)
+    .slice(0, 8);
 };
 
 export const summarize = (canonical: string): string =>
@@ -252,6 +251,10 @@ export const scoreUnit = (unit: MemoryUnit, queryTokens: readonly string[]): num
     if (new RegExp(`\\b${escapeRegExp(token)}\\b`, "u").test(lower)) {
       score += 3;
     }
+  }
+
+  if (score === 0) {
+    return 0;
   }
 
   const ageMs = Date.now() - new Date(unit.updatedAt).getTime();

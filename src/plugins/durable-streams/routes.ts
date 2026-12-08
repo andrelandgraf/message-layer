@@ -1,20 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { HttpRouteContext } from "../../http/app.js";
-import { parsePrincipalHeader } from "../../http/helpers.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
 import { ValidationError } from "../../types.js";
+import type { Principal } from "../../types.js";
 import {
   AppendChunksBodySchema,
   CloseBodySchema,
   CommitBodySchema,
   CreateStreamBodySchema,
-  assertPrincipalInOrg,
   createSseTailResponse,
   decodeOptionalBody,
   decodeRequiredBody,
-  durableStreamErrorResponse,
   parseBoundedInt,
   parseReadStreamQuery,
+  withDurablePrincipal,
 } from "./shared.js";
 import type { StreamWaiterRegistry } from "./shared.js";
 import {
@@ -33,19 +32,8 @@ type RouteDeps = {
   readonly longPollTimeoutMs: number;
 };
 
-const unauthorizedResponse = (c: HttpRouteContext): Response =>
-  c.json({ error: "missing or invalid principal", code: "UNAUTHORIZED" }, 401);
-
-const handleCreate = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, deps.ctx);
-
+const handleCreate = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> =>
+  withDurablePrincipal(c, deps.ctx, async (principal) => {
     const body = decodeOptionalBody(CreateStreamBodySchema, await c.req.text());
     const hasTargetId = body.targetStreamId !== undefined;
     const hasTargetType = body.targetStreamType !== undefined;
@@ -80,23 +68,10 @@ const handleCreate = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respo
     );
 
     return c.json({ durableStreamId: streamId, status: "open", offset: 0 });
-  } catch (error) {
-    return error instanceof Error
-      ? durableStreamErrorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
-const handleHead = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, deps.ctx);
-
+const handleHead = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> =>
+  withDurablePrincipal(c, deps.ctx, async (principal) => {
     const row = await loadDurableStream(deps.ctx.db, c.req.param("streamId"));
 
     if (row === null) {
@@ -111,29 +86,16 @@ const handleHead = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respons
       offset: row.latest_offset,
       targetStreamId: row.target_stream_id,
       targetStreamType: row.target_stream_type,
-      backupKey: row.backup_key ?? null,
+      backupKey: row.backup_key,
       committedMessageId: row.committed_message_id,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       closedAt: row.closed_at,
     });
-  } catch (error) {
-    return error instanceof Error
-      ? durableStreamErrorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
-const handleAppend = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, deps.ctx);
-
+const handleAppend = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> =>
+  withDurablePrincipal(c, deps.ctx, async (principal) => {
     const streamId = c.req.param("streamId");
     const row = await loadDurableStream(deps.ctx.db, streamId);
 
@@ -159,12 +121,7 @@ const handleAppend = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respo
     deps.waiters.notify(streamId);
 
     return c.json({ durableStreamId: streamId, appended: body.chunks.length, offset: nextOffset });
-  } catch (error) {
-    return error instanceof Error
-      ? durableStreamErrorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
 const readStreamWithLiveWait = async (
   deps: RouteDeps,
@@ -177,22 +134,19 @@ const readStreamWithLiveWait = async (
   if (initial.length === 0 && query.live && row.status === "open") {
     await deps.waiters.wait(row.id, query.timeoutMs, signal);
 
-    return readDurableChunks(deps.ctx.db, row.id, query.offset, query.limit);
+    const [chunks, latest] = await Promise.all([
+      readDurableChunks(deps.ctx.db, row.id, query.offset, query.limit),
+      loadDurableStream(deps.ctx.db, row.id),
+    ]);
+
+    return { chunks, latest: latest ?? row };
   }
 
-  return initial;
+  return { chunks: initial, latest: row };
 };
 
-const handleRead = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, deps.ctx);
-
+const handleRead = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> =>
+  withDurablePrincipal(c, deps.ctx, async (principal) => {
     const streamId = c.req.param("streamId");
     const row = await loadDurableStream(deps.ctx.db, streamId);
 
@@ -203,39 +157,25 @@ const handleRead = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respons
     await assertDurableReadAccess(principal, row, deps.ctx);
 
     const query = parseReadStreamQuery((name) => c.req.query(name), deps.longPollTimeoutMs);
-    const chunks = await readStreamWithLiveWait(deps, row, query, c.req.raw.signal);
+    const { chunks, latest } = await readStreamWithLiveWait(deps, row, query, c.req.raw.signal);
     const nextOffset = chunks.at(-1)?.chunk_offset ?? query.offset;
-    const reloaded = await loadDurableStream(deps.ctx.db, streamId);
 
     return c.json({
       durableStreamId: streamId,
-      status: reloaded?.status ?? row.status,
+      status: latest.status,
       fromOffset: query.offset,
       nextOffset,
-      upToDate: nextOffset >= (reloaded?.latest_offset ?? row.latest_offset),
+      upToDate: nextOffset >= latest.latest_offset,
       chunks: chunks.map((chunk) => ({
         offset: chunk.chunk_offset,
         text: chunk.chunk_text,
         createdAt: chunk.created_at,
       })),
     });
-  } catch (error) {
-    return error instanceof Error
-      ? durableStreamErrorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
-const handleTail = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, deps.ctx);
-
+const handleTail = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> =>
+  withDurablePrincipal(c, deps.ctx, async (principal) => {
     const streamId = c.req.param("streamId");
     const row = await loadDurableStream(deps.ctx.db, streamId);
 
@@ -284,23 +224,10 @@ const handleTail = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respons
         await deps.waiters.wait(streamId, deps.longPollTimeoutMs, signal);
       }
     });
-  } catch (error) {
-    return error instanceof Error
-      ? durableStreamErrorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
-const handleClose = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, deps.ctx);
-
+const handleClose = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> =>
+  withDurablePrincipal(c, deps.ctx, async (principal) => {
     const streamId = c.req.param("streamId");
     const row = await loadDurableStream(deps.ctx.db, streamId);
 
@@ -336,12 +263,7 @@ const handleClose = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respon
       backupKey,
       offset: row.latest_offset,
     });
-  } catch (error) {
-    return error instanceof Error
-      ? durableStreamErrorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
 const finalizeStreamCommit = async (
   c: HttpRouteContext,
@@ -349,7 +271,7 @@ const finalizeStreamCommit = async (
   input: {
     readonly streamId: string;
     readonly row: NonNullable<Awaited<ReturnType<typeof loadDurableStream>>>;
-    readonly principal: NonNullable<ReturnType<typeof parsePrincipalHeader>>;
+    readonly principal: Principal;
     readonly idempotencyKey: string | undefined;
   },
 ): Promise<Response> => {
@@ -370,18 +292,14 @@ const finalizeStreamCommit = async (
       input.idempotencyKey ?? `durable-stream-commit-${streamId}-${principal.actorId}`,
   });
 
-  if ("denied" in append && append.denied === true) {
-    return c.json(
-      { denied: true, requestId: append.requestId, capability: append.capability },
-      403,
-    );
+  const latest = await loadDurableStream(deps.ctx.db, streamId);
+
+  if (latest === null) {
+    return c.json({ error: "stream not found", code: "NOT_FOUND" }, 404);
   }
 
   const now = new Date().toISOString();
-  const currentForBackup = (await loadDurableStream(deps.ctx.db, streamId)) ?? row;
-
-  const backupKey =
-    currentForBackup.backup_key ?? (await backupDurableStream(currentForBackup, deps.ctx));
+  const backupKey = latest.backup_key ?? (await backupDurableStream(latest, deps.ctx));
 
   await deps.ctx.db.query(
     "UPDATE durable_streams SET status='committed', committed_message_id=?, backup_key=?, updated_at=?, closed_at=? WHERE id=?",
@@ -399,16 +317,8 @@ const finalizeStreamCommit = async (
   });
 };
 
-const handleCommit = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, deps.ctx);
-
+const handleCommit = async (c: HttpRouteContext, deps: RouteDeps): Promise<Response> =>
+  withDurablePrincipal(c, deps.ctx, async (principal) => {
     const streamId = c.req.param("streamId");
     const row = await loadDurableStream(deps.ctx.db, streamId);
 
@@ -428,18 +338,13 @@ const handleCommit = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respo
       });
     }
 
-    return await finalizeStreamCommit(c, deps, {
+    return finalizeStreamCommit(c, deps, {
       streamId,
       row,
       principal,
       idempotencyKey: body.idempotencyKey,
     });
-  } catch (error) {
-    return error instanceof Error
-      ? durableStreamErrorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
 export const registerDurableStreamRoutes = (
   mountPath: string,

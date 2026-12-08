@@ -1,9 +1,9 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { SqlDecodeError } from "../../db.js";
+import { Result } from "effect";
 import type { HttpRouteContext } from "../../http/app.js";
 import { parsePrincipalHeader } from "../../http/helpers.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
-import { PermissionError, ValidationError } from "../../types.js";
+import { NotFoundError, PermissionError, ValidationError } from "../../types.js";
 import type { Principal } from "../../types.js";
 import { decodeSqlRows } from "../sql-decode.js";
 import {
@@ -11,6 +11,7 @@ import {
   decryptToken,
   encryptToken,
   extractTelegramResult,
+  runTelegramStep,
   telegramCall,
 } from "./crypto-api.js";
 import { handleInboundWebhook, loadSetupById } from "./inbound.js";
@@ -26,25 +27,6 @@ import {
   setupView,
 } from "./schemas.js";
 
-const unauthorizedResponse = (c: HttpRouteContext): Response =>
-  c.json({ error: "missing or invalid principal", code: "UNAUTHORIZED" }, 401);
-
-const errorResponse = (error: Error): Response => {
-  if (error instanceof PermissionError) {
-    return Response.json({ error: error.message, code: "PERMISSION_DENIED" }, { status: 403 });
-  }
-
-  if (error instanceof ValidationError) {
-    return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
-  }
-
-  if (error instanceof SqlDecodeError) {
-    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
-  }
-
-  return Response.json({ error: error.message, code: "ERROR" }, { status: 400 });
-};
-
 const assertPrincipalInOrg = async (
   principal: Principal,
   ctx: PluginRuntimeContext,
@@ -56,6 +38,42 @@ const assertPrincipalInOrg = async (
 
   if (row.rows.length === 0) {
     throw new PermissionError("actor is not in org");
+  }
+};
+
+const withTelegramPrincipal = async (
+  c: HttpRouteContext,
+  ctx: PluginRuntimeContext,
+  fn: (principal: Principal) => Promise<Response>,
+): Promise<Response> => {
+  const principal = parsePrincipalHeader(c.req.header("x-principal"));
+
+  if (principal === null) {
+    return c.json({ error: "missing or invalid principal", code: "UNAUTHORIZED" }, 401);
+  }
+
+  try {
+    await assertPrincipalInOrg(principal, ctx);
+
+    return await fn(principal);
+  } catch (error) {
+    if (error instanceof PermissionError) {
+      return Response.json({ error: error.message, code: "PERMISSION_DENIED" }, { status: 403 });
+    }
+
+    if (error instanceof NotFoundError) {
+      return Response.json({ error: error.message, code: "NOT_FOUND" }, { status: 404 });
+    }
+
+    if (error instanceof ValidationError) {
+      return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
+    }
+
+    ctx.logger(
+      `[telegram-bridge] ${c.req.raw.method} ${new URL(c.req.raw.url).pathname} failed: ${String(error)}`,
+    );
+
+    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
   }
 };
 
@@ -129,22 +147,22 @@ const createSetupRecord = async (
   const webhookUrl = buildWebhookUrl(cfg.publicBaseUrl, cfg.mountPath, setupId);
   const secretToken = computeWebhookSecret(cfg.webhookSecretSigningKey, setupId, secretSalt);
 
-  try {
-    await telegramCall({
+  const webhookOutcome = await runTelegramStep(async () =>
+    telegramCall({
       apiBaseUrl: cfg.telegramApiBaseUrl,
       token: body.botToken,
       method: "setWebhook",
       payload: { url: webhookUrl, secret_token: secretToken, allowed_updates: ["message"] },
       timeoutMs: cfg.requestTimeoutMs,
-    });
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    }),
+  );
 
+  if (Result.isFailure(webhookOutcome)) {
     await ctx.db.query(
       "UPDATE telegram_bridge_setups SET status='error', last_error=?, updated_at=? WHERE id=?",
-      [reason, new Date().toISOString(), setupId],
+      [webhookOutcome.failure.message, new Date().toISOString(), setupId],
     );
-    throw error;
+    throw webhookOutcome.failure;
   }
 
   return {
@@ -159,16 +177,8 @@ const handleCreateSetup = async (
   c: HttpRouteContext,
   ctx: PluginRuntimeContext,
   cfg: TelegramRuntimeConfig,
-): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, ctx);
-
+): Promise<Response> =>
+  withTelegramPrincipal(c, ctx, async (principal) => {
     const body = decodeJsonString(CreateSetupBodySchema, await c.req.text());
 
     await assertCanManageSetup(principal, body.humanActorId, ctx);
@@ -211,27 +221,14 @@ const handleCreateSetup = async (
     }
 
     return c.json(await createSetupRecord(ctx, cfg, principal, body));
-  } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
 const handleListSetups = async (
   c: HttpRouteContext,
   ctx: PluginRuntimeContext,
   cfg: TelegramRuntimeConfig,
-): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, ctx);
-
+): Promise<Response> =>
+  withTelegramPrincipal(c, ctx, async (principal) => {
     const canManageAll = await hasManageCapability(principal, ctx);
 
     const res = canManageAll
@@ -257,51 +254,13 @@ const handleListSetups = async (
     return c.json({
       setups: rows.map((row) => setupView(row, cfg.publicBaseUrl, cfg.mountPath)),
     });
-  } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
-
-const handleGetSetup = async (
-  c: HttpRouteContext,
-  ctx: PluginRuntimeContext,
-  cfg: TelegramRuntimeConfig,
-): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
-    await assertPrincipalInOrg(principal, ctx);
-
-    const params = decodeParams(SetupIdParamSchema, c.req.param());
-    const setup = await loadSetupById(ctx.db, params.setupId);
-
-    if (setup === null || setup.org_id !== principal.orgId) {
-      return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);
-    }
-
-    await assertCanManageSetup(principal, setup.human_actor_id, ctx);
-
-    return c.json({ setup: setupView(setup, cfg.publicBaseUrl, cfg.mountPath) });
-  } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
 const loadAuthorizedSetup = async (
   c: HttpRouteContext,
   ctx: PluginRuntimeContext,
   principal: Principal,
 ) => {
-  await assertPrincipalInOrg(principal, ctx);
-
   const params = decodeParams(SetupIdParamSchema, c.req.param());
   const setup = await loadSetupById(ctx.db, params.setupId);
 
@@ -314,75 +273,79 @@ const loadAuthorizedSetup = async (
   return setup;
 };
 
-const handleDisableSetup = async (
+const handleGetSetup = async (
   c: HttpRouteContext,
   ctx: PluginRuntimeContext,
   cfg: TelegramRuntimeConfig,
-): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
+): Promise<Response> =>
+  withTelegramPrincipal(c, ctx, async (principal) => {
     const setup = await loadAuthorizedSetup(c, ctx, principal);
 
     if (setup === null) {
       return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);
     }
 
-    if (setup.status !== "disabled") {
-      try {
-        const token = decryptToken(setup.bot_token_encrypted, cfg.encryptionKey);
+    return c.json({ setup: setupView(setup, cfg.publicBaseUrl, cfg.mountPath) });
+  });
 
-        await telegramCall({
-          apiBaseUrl: cfg.telegramApiBaseUrl,
-          token,
-          method: "deleteWebhook",
-          payload: { drop_pending_updates: false },
-          timeoutMs: cfg.requestTimeoutMs,
-        });
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
+const handleDisableSetup = async (
+  c: HttpRouteContext,
+  ctx: PluginRuntimeContext,
+  cfg: TelegramRuntimeConfig,
+): Promise<Response> =>
+  withTelegramPrincipal(c, ctx, async (principal) => {
+    const setup = await loadAuthorizedSetup(c, ctx, principal);
 
-        ctx.logger(`[telegram-bridge] deleteWebhook failed for ${setup.id}: ${message}`);
-      }
-
-      const now = new Date().toISOString();
-
-      await ctx.db.query(
-        "UPDATE telegram_bridge_setups SET status='disabled', disabled_at=?, updated_at=?, last_error=NULL WHERE id=?",
-        [now, now, setup.id],
-      );
-    }
-
-    const updated = await loadSetupById(ctx.db, setup.id);
-
-    if (updated === null) {
+    if (setup === null) {
       return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);
     }
 
+    if (setup.status === "disabled") {
+      return c.json({ ok: true, setup: setupView(setup, cfg.publicBaseUrl, cfg.mountPath) });
+    }
+
+    const deleteOutcome = await runTelegramStep(async () => {
+      const token = decryptToken(setup.bot_token_encrypted, cfg.encryptionKey);
+
+      await telegramCall({
+        apiBaseUrl: cfg.telegramApiBaseUrl,
+        token,
+        method: "deleteWebhook",
+        payload: { drop_pending_updates: false },
+        timeoutMs: cfg.requestTimeoutMs,
+      });
+    });
+
+    if (Result.isFailure(deleteOutcome)) {
+      ctx.logger(
+        `[telegram-bridge] deleteWebhook failed for ${setup.id}: ${deleteOutcome.failure.message}`,
+      );
+    }
+
+    const now = new Date().toISOString();
+
+    await ctx.db.query(
+      "UPDATE telegram_bridge_setups SET status='disabled', disabled_at=?, updated_at=?, last_error=NULL WHERE id=?",
+      [now, now, setup.id],
+    );
+
+    const updated = {
+      ...setup,
+      status: "disabled" as const,
+      disabled_at: now,
+      updated_at: now,
+      last_error: null,
+    };
+
     return c.json({ ok: true, setup: setupView(updated, cfg.publicBaseUrl, cfg.mountPath) });
-  } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
 const handleRotateSecret = async (
   c: HttpRouteContext,
   ctx: PluginRuntimeContext,
   cfg: TelegramRuntimeConfig,
-): Promise<Response> => {
-  const principal = parsePrincipalHeader(c.req.header("x-principal"));
-
-  if (principal === null) {
-    return unauthorizedResponse(c);
-  }
-
-  try {
+): Promise<Response> =>
+  withTelegramPrincipal(c, ctx, async (principal) => {
     const setup = await loadAuthorizedSetup(c, ctx, principal);
 
     if (setup === null) {
@@ -406,24 +369,22 @@ const handleRotateSecret = async (
       timeoutMs: cfg.requestTimeoutMs,
     });
 
+    const now = new Date().toISOString();
+
     await ctx.db.query(
       "UPDATE telegram_bridge_setups SET webhook_secret_salt=?, updated_at=?, last_error=NULL WHERE id=?",
-      [nextSalt, new Date().toISOString(), setup.id],
+      [nextSalt, now, setup.id],
     );
 
-    const updated = await loadSetupById(ctx.db, setup.id);
-
-    if (updated === null) {
-      return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);
-    }
+    const updated = {
+      ...setup,
+      webhook_secret_salt: nextSalt,
+      updated_at: now,
+      last_error: null,
+    };
 
     return c.json({ ok: true, setup: setupView(updated, cfg.publicBaseUrl, cfg.mountPath) });
-  } catch (error) {
-    return error instanceof Error
-      ? errorResponse(error)
-      : Response.json({ error: "unexpected error", code: "ERROR" }, { status: 500 });
-  }
-};
+  });
 
 export const registerTelegramBridgeRoutes = (
   ctx: PluginRuntimeContext,

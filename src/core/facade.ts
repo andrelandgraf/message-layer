@@ -22,6 +22,8 @@ import { PrivacyService } from "./privacy.js";
 import type { ActorType, JsonObject, Principal, StreamType, Visibility } from "./schemas.js";
 import type {
   AppendMessageInput,
+  AppendMessageResult,
+  AppendMessageSuccess,
   ApprovalOptions,
   MessageLayerOptions,
   PermissionRequestContext,
@@ -186,7 +188,18 @@ export class MessageLayer {
     );
   }
 
-  public async appendMessage(principal: Principal, input: AppendMessageInput) {
+  public async appendMessage(
+    principal: Principal,
+    input: AppendMessageInput & { readonly autoRequestOnDeny?: false | undefined },
+  ): Promise<AppendMessageSuccess>;
+  public async appendMessage(
+    principal: Principal,
+    input: AppendMessageInput,
+  ): Promise<AppendMessageResult>;
+  public async appendMessage(
+    principal: Principal,
+    input: AppendMessageInput,
+  ): Promise<AppendMessageResult> {
     return this.runEffect(
       Effect.flatMap(MessageService, (svc) => svc.appendMessage(principal, input)),
     );

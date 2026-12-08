@@ -6,11 +6,8 @@ import { durableStreamsPlugin } from "../../src/plugins/durable-streams.js";
 import { durableStreamsStoragePlugin } from "../../src/plugins/durable-streams-storage.js";
 import { startServer } from "../../src/server-runtime.js";
 import { MessageLayer } from "../../src/service.js";
-import { HttpClient, appFetcher } from "../helpers/http-client.js";
 import type { Principal } from "../../src/types.js";
-
-const ENABLE_NEON_E2E = process.env.NEON_NEW_E2E === "1";
-const describeIfNeon = ENABLE_NEON_E2E ? describe : describe.skip;
+import { HttpClient, appFetcher } from "../helpers/http-client.js";
 
 type ClaimableDbResponse = {
   connection_string?: string | null;
@@ -37,7 +34,7 @@ async function provisionNeonConnectionString(): Promise<string> {
   return payload.connection_string;
 }
 
-describeIfNeon("Postgres adapter / neon.new", () => {
+describe("Postgres adapter / neon.new", () => {
   test("runs core HTTP workflow on postgres adapter", async () => {
     const connectionString = await provisionNeonConnectionString();
     const db = await connect(connectionString, "postgres");

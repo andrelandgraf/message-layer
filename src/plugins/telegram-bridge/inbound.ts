@@ -5,9 +5,8 @@ import type { HttpRouteContext } from "../../http/app.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
 import type { Principal } from "../../types.js";
 import { decodeFirstSqlRow } from "../sql-decode.js";
-import { computeWebhookSecret, secureEquals } from "./crypto-api.js";
+import { computeWebhookSecret, runTelegramStep, secureEquals } from "./crypto-api.js";
 import {
-  SetupIdParamSchema,
   TelegramBridgeSetupRowSchema,
   TelegramUpdateSchema,
 } from "./schemas.js";
@@ -177,7 +176,7 @@ const appendInboundTelegramMessage = async (
     autoRequestOnDeny: true,
   });
 
-  if ("denied" in append && append.denied === true) {
+  if (append.denied === true) {
     await input.finish("denied", { error: "message-append-denied" });
 
     return c.json({
@@ -209,7 +208,7 @@ const processInboundUpdate = async (
     });
   };
 
-  try {
+  const outcome = await runTelegramStep(async () => {
     const validated = validateInboundMessage(parsedUpdate);
 
     if (!validated.ok) {
@@ -228,7 +227,7 @@ const processInboundUpdate = async (
         : c.json({ ok: true, ignored: true, reason: bind.reason });
     }
 
-    return await appendInboundTelegramMessage(c, ctx, {
+    return appendInboundTelegramMessage(c, ctx, {
       setup,
       updateId: parsedUpdate.update_id,
       messageId: validated.messageId,
@@ -236,13 +235,15 @@ const processInboundUpdate = async (
       text: validated.text,
       finish,
     });
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+  });
 
-    await finish("error", { error: reason });
+  if (Result.isFailure(outcome)) {
+    await finish("error", { error: outcome.failure.message });
 
     return c.json({ ok: true, error: "internal-error" }, 200);
   }
+
+  return outcome.success;
 };
 
 export const handleInboundWebhook = async (
@@ -250,13 +251,8 @@ export const handleInboundWebhook = async (
   ctx: PluginRuntimeContext,
   cfg: TelegramRuntimeConfig,
 ): Promise<Response> => {
-  const params = Schema.decodeUnknownResult(SetupIdParamSchema)(c.req.param());
-
-  if (Result.isFailure(params)) {
-    return c.json({ error: "invalid setup id", code: "VALIDATION" }, 400);
-  }
-
-  const setup = await loadSetupById(ctx.db, params.success.setupId);
+  const setupId = c.req.param("setupId");
+  const setup = await loadSetupById(ctx.db, setupId);
 
   if (setup === null) {
     return c.json({ error: "setup not found", code: "NOT_FOUND" }, 404);

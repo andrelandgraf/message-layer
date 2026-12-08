@@ -85,6 +85,15 @@ export const listPromotedMemoryRows = async (
   return rows.map((row) => mapRow(row, sources.get(row.id) ?? []));
 };
 
+export const loadMemorySourceIds = async (
+  ctx: PluginRuntimeContext,
+  memoryId: string,
+): Promise<string[]> => {
+  const sources = await loadSourceMessageIds(ctx, [memoryId]);
+
+  return sources.get(memoryId) ?? [];
+};
+
 export const loadMemoryById = async (
   ctx: PluginRuntimeContext,
   orgId: string,
@@ -101,9 +110,7 @@ export const loadMemoryById = async (
     return null;
   }
 
-  const sources = await loadSourceMessageIds(ctx, [memoryId]);
-
-  return mapRow(row, sources.get(memoryId) ?? []);
+  return mapRow(row, await loadMemorySourceIds(ctx, memoryId));
 };
 
 export const resolveSourceStream = async (

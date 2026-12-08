@@ -3,12 +3,16 @@ import type { LookupAddress } from "node:dns";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
 import type { LookupFunction } from "node:net";
-import { Predicate } from "effect";
+import { Predicate, Result } from "effect";
 import { isWebhookSupportedEventType } from "../../event-support.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
+import { PermissionError } from "../../types.js";
 import type { DomainEvent } from "../../types.js";
 import { decodeSqlRows } from "../sql-decode.js";
-import { BlockedEndpointError, resolveSafeWebhookEndpoint } from "../webhook-ssrf-guard.js";
+import {
+  BlockedEndpointError,
+  resolveSafeWebhookEndpointResult,
+} from "../webhook-ssrf-guard.js";
 import type {
   ResolvedWebhookEndpoint,
   WebhookEndpointCheckOptions,
@@ -16,8 +20,16 @@ import type {
 import { WebhookSubscriptionRowSchema, parseEventTypes } from "./schemas.js";
 import type { WebhookSubscriptionRow } from "./schemas.js";
 
-const buildPinnedLookup = (resolved: ResolvedWebhookEndpoint): LookupFunction => {
+export const buildPinnedLookup = (resolved: ResolvedWebhookEndpoint): LookupFunction => {
   const lookup: LookupFunction = (_hostname, options, callback) => {
+    const [first] = resolved.addresses;
+
+    if (first === undefined) {
+      callback(new Error("no pinned address available"), "", 4);
+
+      return;
+    }
+
     const wantsAll = Predicate.isObject(options) && options.all === true;
 
     if (wantsAll) {
@@ -31,51 +43,51 @@ const buildPinnedLookup = (resolved: ResolvedWebhookEndpoint): LookupFunction =>
       return;
     }
 
-    const [first] = resolved.addresses;
-
-    if (first === undefined) {
-      callback(new Error("no pinned address available"), "", 4);
-
-      return;
-    }
-
     callback(null, first.address, first.family);
   };
 
   return lookup;
 };
 
-export const dispatchPinnedWebhookRequest = async (
-  resolved: ResolvedWebhookEndpoint,
-  headers: Readonly<Record<string, string>>,
-  body: string,
-  timeoutMs: number,
-): Promise<{ readonly statusCode: number; readonly body: string; readonly ok: boolean }> => {
-  const { promise, resolve, reject } = Promise.withResolvers<{
-    readonly statusCode: number;
-    readonly body: string;
-    readonly ok: boolean;
-  }>();
+type WebhookHttpResult = {
+  readonly statusCode: number;
+  readonly body: string;
+  readonly ok: boolean;
+};
 
-  const requester = resolved.url.protocol === "https:" ? httpsRequest : httpRequest;
+type WebhookHttpRequestInput = {
+  readonly url: URL;
+  readonly headers: Readonly<Record<string, string>>;
+  readonly body: string;
+  readonly timeoutMs: number;
+  readonly lookup: LookupFunction | undefined;
+};
+
+const sendWebhookHttpRequest = async (
+  input: WebhookHttpRequestInput,
+): Promise<Result.Result<WebhookHttpResult, Error>> => {
+  const { promise, resolve } = Promise.withResolvers<Result.Result<WebhookHttpResult, Error>>();
+  const requester = input.url.protocol === "https:" ? httpsRequest : httpRequest;
 
   const req = requester(
-    resolved.url,
+    input.url,
     {
       method: "POST",
       headers: {
-        ...headers,
-        "content-length": String(Buffer.byteLength(body, "utf8")),
+        ...input.headers,
+        "content-length": String(Buffer.byteLength(input.body, "utf8")),
       },
-      lookup: buildPinnedLookup(resolved),
-      signal: AbortSignal.timeout(timeoutMs),
+      lookup: input.lookup,
+      signal: AbortSignal.timeout(input.timeoutMs),
     },
     (res) => {
-      const statusCode = res.statusCode ?? 0;
+      const statusCode = Number(res.statusCode);
 
       if (statusCode >= 300 && statusCode < 400) {
         res.resume();
-        reject(new BlockedEndpointError("redirect", "webhook endpoint attempted redirect"));
+        resolve(
+          Result.fail(new BlockedEndpointError("redirect", "webhook endpoint attempted redirect")),
+        );
 
         return;
       }
@@ -83,23 +95,50 @@ export const dispatchPinnedWebhookRequest = async (
       const chunks: Buffer[] = [];
 
       res.on("data", (chunk: Buffer | string) => {
-        chunks.push(Predicate.isString(chunk) ? Buffer.from(chunk, "utf8") : chunk);
+        chunks.push(Buffer.from(chunk));
       });
       res.on("end", () => {
-        resolve({
-          statusCode,
-          body: Buffer.concat(chunks).toString("utf8"),
-          ok: statusCode >= 200 && statusCode < 300,
-        });
+        resolve(
+          Result.succeed({
+            statusCode,
+            body: Buffer.concat(chunks).toString("utf8"),
+            ok: statusCode >= 200 && statusCode < 300,
+          }),
+        );
       });
-      res.on("error", reject);
+      res.on("error", (err) => {
+        resolve(Result.fail(err));
+      });
     },
   );
 
-  req.on("error", reject);
-  req.end(body);
+  req.on("error", (err) => {
+    resolve(Result.fail(err));
+  });
+  req.end(input.body);
 
   return promise;
+};
+
+export const dispatchPinnedWebhookRequest = async (
+  resolved: ResolvedWebhookEndpoint,
+  headers: Readonly<Record<string, string>>,
+  body: string,
+  timeoutMs: number,
+): Promise<WebhookHttpResult> => {
+  const result = await sendWebhookHttpRequest({
+    url: resolved.url,
+    headers,
+    body,
+    timeoutMs,
+    lookup: buildPinnedLookup(resolved),
+  });
+
+  if (Result.isFailure(result)) {
+    throw result.failure;
+  }
+
+  return result.success;
 };
 
 type DeliveryOutcome = {
@@ -156,51 +195,87 @@ type WebhookDispatchParams = {
   readonly endpointCheckOptions: WebhookEndpointCheckOptions;
 };
 
-const executeWebhookHttpCall = async (params: WebhookDispatchParams): Promise<DeliveryOutcome> => {
+const sendUnpinnedWebhookRequest = async (
+  url: URL,
+  headers: Readonly<Record<string, string>>,
+  body: string,
+  timeoutMs: number,
+): Promise<Result.Result<WebhookHttpResult, Error>> => {
   try {
-    if (params.endpointCheckOptions.allowPrivateNetworks === true) {
-      const response = await fetch(params.sub.endpoint, {
-        method: "POST",
-        headers: params.headers,
-        body: params.body,
-        redirect: "follow",
-        signal: AbortSignal.timeout(params.timeoutMs),
-      });
+    const res = await fetch(url, {
+      method: "POST",
+      headers,
+      body,
+      redirect: "follow",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
 
-      return {
-        statusCode: response.status,
-        responseBody: await response.text(),
-        success: response.ok,
-        errorMessage: null,
-      };
-    }
+    return Result.succeed({
+      statusCode: res.status,
+      body: await res.text(),
+      ok: res.ok,
+    });
+  } catch (error) {
+    const message = String(error).replace(/^[A-Za-z]*Error:\s*/u, "");
 
-    const resolved = await resolveSafeWebhookEndpoint(
-      params.sub.endpoint,
-      params.endpointCheckOptions,
-    );
+    return Result.fail(new Error(message, { cause: error }));
+  }
+};
 
-    const response = await dispatchPinnedWebhookRequest(
-      resolved,
+const dispatchWebhookRequest = async (
+  params: WebhookDispatchParams,
+  resolved: ResolvedWebhookEndpoint,
+): Promise<Result.Result<WebhookHttpResult, Error>> => {
+  if (params.endpointCheckOptions.allowPrivateNetworks === true) {
+    return sendUnpinnedWebhookRequest(
+      resolved.url,
       params.headers,
       params.body,
       params.timeoutMs,
     );
+  }
 
-    return {
-      statusCode: response.statusCode,
-      responseBody: response.body,
-      success: response.ok,
-      errorMessage: null,
-    };
-  } catch (error) {
+  return sendWebhookHttpRequest({
+    url: resolved.url,
+    headers: params.headers,
+    body: params.body,
+    timeoutMs: params.timeoutMs,
+    lookup: buildPinnedLookup(resolved),
+  });
+};
+
+const executeWebhookHttpCall = async (params: WebhookDispatchParams): Promise<DeliveryOutcome> => {
+  const resolved = await resolveSafeWebhookEndpointResult(
+    params.sub.endpoint,
+    params.endpointCheckOptions,
+  );
+
+  if (Result.isFailure(resolved)) {
     return {
       statusCode: null,
       responseBody: null,
       success: false,
-      errorMessage: error instanceof Error ? formatDeliveryError(error) : String(error),
+      errorMessage: formatDeliveryError(resolved.failure),
     };
   }
+
+  const response = await dispatchWebhookRequest(params, resolved.success);
+
+  if (Result.isFailure(response)) {
+    return {
+      statusCode: null,
+      responseBody: null,
+      success: false,
+      errorMessage: formatDeliveryError(response.failure),
+    };
+  }
+
+  return {
+    statusCode: response.success.statusCode,
+    responseBody: response.success.body,
+    success: response.success.ok,
+    errorMessage: null,
+  };
 };
 
 type DeliveryConfig = {
@@ -217,21 +292,27 @@ const deliverToSubscription = async (
   const deliveryId = randomUUID().replaceAll("-", "");
   const createdAt = new Date().toISOString();
 
-  if (event.streamId !== null && event.streamId.length > 0) {
+  const { streamId } = event;
+
+  if (streamId !== null && streamId.length > 0) {
     try {
       await ctx.service.assertCanReadStream(
         { actorId: sub.actor_id, orgId: sub.org_id, scopes: [], provider: "webhook" },
-        event.streamId,
+        streamId,
       );
     } catch (error) {
-      const errorMessage =
-        error instanceof Error ? `PERMISSION_DENIED: ${error.message}` : "PERMISSION_DENIED";
+      const reason = error instanceof PermissionError ? error.message : "access check failed";
 
       await recordDelivery(ctx, {
         deliveryId,
         sub,
         event,
-        outcome: { statusCode: null, success: false, responseBody: null, errorMessage },
+        outcome: {
+          statusCode: null,
+          success: false,
+          responseBody: null,
+          errorMessage: `PERMISSION_DENIED: ${reason}`,
+        },
         createdAt,
       });
 
@@ -242,7 +323,7 @@ const deliverToSubscription = async (
   const body = JSON.stringify({ deliveryId, subscriptionId: sub.id, event });
 
   const signature =
-    sub.secret !== undefined && sub.secret !== null && sub.secret.length > 0
+    sub.secret !== null && sub.secret.length > 0
       ? createHmac("sha256", sub.secret).update(body).digest("hex")
       : undefined;
 

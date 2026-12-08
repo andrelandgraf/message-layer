@@ -122,3 +122,13 @@ export const extractTelegramResult = <A, I>(
 
   return parsed.success;
 };
+
+export const runTelegramStep = async <T>(
+  fn: () => Promise<T>,
+): Promise<Result.Result<T, Error>> => {
+  try {
+    return Result.succeed(await fn());
+  } catch (error) {
+    return Result.fail(error instanceof Error ? error : new Error(String(error)));
+  }
+};

@@ -67,9 +67,10 @@ type ConnectionContext = {
   readonly bus: EventBus;
   readonly subscriptions: Map<string, Subscription>;
   readonly send: SendFrame;
+  readonly logger: (message: string) => void;
 };
 
-const rawDataToString = (raw: RawData): string => {
+export const rawDataToString = (raw: RawData): string => {
   if (Predicate.isString(raw)) {
     return raw;
   }
@@ -85,7 +86,7 @@ const rawDataToString = (raw: RawData): string => {
   return Buffer.from(raw).toString("utf8");
 };
 
-const extractPrincipal = (req: IncomingMessage, url: URL): Principal | null => {
+export const extractPrincipal = (req: IncomingMessage, url: URL): Principal | null => {
   const headerValue = req.headers["x-principal"];
   const headerStr = Array.isArray(headerValue) ? headerValue[0] : headerValue;
   const fromHeader = parsePrincipalHeader(headerStr);
@@ -155,14 +156,21 @@ const deliverLiveEvent = async (
   ctx.send({ type: "event", event });
 };
 
-const sendSubscribeError = (send: SendFrame, error: Error): void => {
-  if (error instanceof PermissionError) {
-    send({ type: "error", error: error.message, code: "PERMISSION_DENIED" });
-  } else if (error instanceof NotFoundError) {
-    send({ type: "error", error: error.message, code: "NOT_FOUND" });
-  } else {
-    send({ type: "error", error: error.message });
+const replayEvents = (
+  send: SendFrame,
+  replay: readonly DomainEvent[],
+  fromSeq: number,
+): number => {
+  let lastSeq = fromSeq;
+
+  for (const event of replay) {
+    if (isWebSocketEventDeliverable(event)) {
+      send({ type: "event", event });
+      lastSeq = Math.max(lastSeq, Number(event.streamSeq));
+    }
   }
+
+  return lastSeq;
 };
 
 const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): Promise<void> => {
@@ -183,17 +191,7 @@ const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): P
       fromSeq,
     });
 
-    const state = { lastSeq: fromSeq };
-
-    for (const event of replay) {
-      if (isWebSocketEventDeliverable(event)) {
-        ctx.send({ type: "event", event });
-
-        if (event.streamSeq !== null && event.streamSeq > state.lastSeq) {
-          state.lastSeq = event.streamSeq;
-        }
-      }
-    }
+    const state = { lastSeq: replayEvents(ctx.send, replay, fromSeq) };
 
     const target: LiveSubscriptionTarget = {
       streamId: msg.streamId,
@@ -215,7 +213,14 @@ const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): P
     });
     ctx.send({ type: "subscribed", streamId: msg.streamId, lastSeq: state.lastSeq });
   } catch (error) {
-    sendSubscribeError(ctx.send, error instanceof Error ? error : new Error("unexpected error"));
+    if (error instanceof PermissionError) {
+      ctx.send({ type: "error", error: error.message, code: "PERMISSION_DENIED" });
+    } else if (error instanceof NotFoundError) {
+      ctx.send({ type: "error", error: error.message, code: "NOT_FOUND" });
+    } else {
+      ctx.logger(`[ws] subscribe failed: ${String(error)}`);
+      ctx.send({ type: "error", error: "internal error" });
+    }
   }
 };
 
@@ -274,12 +279,33 @@ const handleIncomingMessage = async (ctx: ConnectionContext, raw: RawData): Prom
   await handleSubscribe(ctx, msg);
 };
 
-const handleConnection = (
-  ws: WebSocket,
-  principal: Principal,
-  service: MessageLayerService,
-  bus: EventBus,
+export const sendFrameSafe = (
+  ws: Pick<WebSocket, "readyState" | "OPEN" | "send" | "close">,
+  frame: WsServerFrame,
+  cleanup: () => void,
 ): void => {
+  if (ws.readyState !== ws.OPEN) {
+    return;
+  }
+
+  try {
+    ws.send(JSON.stringify(frame));
+  } catch {
+    cleanup();
+    ws.close();
+  }
+};
+
+type ConnectionParams = {
+  readonly ws: WebSocket;
+  readonly principal: Principal;
+  readonly service: MessageLayerService;
+  readonly bus: EventBus;
+  readonly logger: (message: string) => void;
+};
+
+const handleConnection = (params: ConnectionParams): void => {
+  const { ws, principal, service, bus, logger } = params;
   const subscriptions = new Map<string, Subscription>();
 
   const cleanup = () => {
@@ -291,19 +317,10 @@ const handleConnection = (
   };
 
   const send: SendFrame = (frame) => {
-    if (ws.readyState !== ws.OPEN) {
-      return;
-    }
-
-    try {
-      ws.send(JSON.stringify(frame));
-    } catch {
-      cleanup();
-      ws.close();
-    }
+    sendFrameSafe(ws, frame, cleanup);
   };
 
-  const ctx: ConnectionContext = { principal, service, bus, subscriptions, send };
+  const ctx: ConnectionContext = { principal, service, bus, subscriptions, send, logger };
 
   ws.on("message", (raw) => {
     void handleIncomingMessage(ctx, raw);
@@ -319,9 +336,10 @@ export const attachWebSocketServer = (
   httpServer: HttpServer,
   service: MessageLayerService,
   bus: EventBus,
-  options: { readonly path?: string } = {},
+  options: { readonly path?: string; readonly logger?: (message: string) => void } = {},
 ): WebSocketServerHandle => {
   const path = options.path ?? "/v1/ws";
+  const logger = options.logger ?? console.error;
   const wss = new WebSocketServer({ noServer: true });
 
   const onUpgrade = (req: IncomingMessage, socket: Socket, head: Buffer) => {
@@ -341,7 +359,7 @@ export const attachWebSocketServer = (
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
-      handleConnection(ws, principal, service, bus);
+      handleConnection({ ws, principal, service, bus, logger });
     });
   };
 
@@ -353,11 +371,7 @@ export const attachWebSocketServer = (
       httpServer.off("upgrade", onUpgrade);
 
       for (const client of wss.clients) {
-        try {
-          client.close(1000, "server closing");
-        } catch {
-          // Socket may already be closing or closed.
-        }
+        client.close(1000, "server closing");
       }
 
       const { promise, resolve } = Promise.withResolvers<undefined>();

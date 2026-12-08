@@ -3,7 +3,7 @@ import { DatabaseService } from "./db.js";
 import type { DatabaseError } from "./errors.js";
 import { EventTypeSchema } from "./schemas.js";
 import type { AuditRow, AuditVerificationResult } from "./types.js";
-import { computeAuditEventHash, parseJsonRecord, stableJson } from "./utils.js";
+import { computeAuditEventHash, parseJsonRecord } from "./utils.js";
 
 const AuditEventRowSchema = Schema.Struct({
   id: Schema.String,
@@ -39,28 +39,30 @@ const actorAppearsIn = (row: AuditRow, target: string): boolean => {
   return false;
 };
 
-const verifyRowsHashChain = (rows: readonly AuditRow[]): AuditVerificationResult => {
+type RawAuditRow = typeof AuditEventRowSchema.Type;
+
+const verifyRawHashChain = (rows: readonly RawAuditRow[]): AuditVerificationResult => {
   let prev = "";
 
   for (const [index, row] of rows.entries()) {
     const expectedPrev = prev.length === 0 ? null : prev;
 
-    if (row.prevHash !== expectedPrev) {
+    if (row.prev_hash !== expectedPrev) {
       return { valid: false, firstBadIndex: index, total: rows.length };
     }
 
     const expectedHash = computeAuditEventHash({
       prevHash: prev,
-      eventType: row.eventType,
-      payloadJson: stableJson(row.payload),
-      createdAt: row.createdAt,
+      eventType: row.event_type,
+      payloadJson: row.payload_json,
+      createdAt: row.created_at,
     });
 
-    if (row.eventHash !== expectedHash) {
+    if (row.event_hash !== expectedHash) {
       return { valid: false, firstBadIndex: index, total: rows.length };
     }
 
-    prev = row.eventHash;
+    prev = row.event_hash;
   }
 
   return { valid: true, firstBadIndex: null, total: rows.length };
@@ -105,10 +107,12 @@ export class AuditService extends Context.Service<
         createdAt: row.created_at,
       }));
 
+      const filterActorId = options.actorId;
+
       const filtered =
-        options.actorId === undefined || options.actorId.length === 0
+        filterActorId === undefined || filterActorId.length === 0
           ? all
-          : all.filter((row) => actorAppearsIn(row, options.actorId ?? ""));
+          : all.filter((row) => actorAppearsIn(row, filterActorId));
 
       if (options.limit !== undefined && options.limit > 0 && filtered.length > options.limit) {
         return filtered.slice(-options.limit);
@@ -118,9 +122,13 @@ export class AuditService extends Context.Service<
     });
 
     const verifyAuditChain = Effect.fn("audit.verify_chain")(function* (orgId: string) {
-      const rows = yield* auditRows(orgId);
+      const rows = yield* db.queryRows(
+        "SELECT id,event_type,payload_json,prev_hash,event_hash,created_at FROM audit_events WHERE org_id=? ORDER BY audit_seq ASC",
+        [orgId],
+        AuditEventRowSchema,
+      );
 
-      return verifyRowsHashChain(rows);
+      return verifyRawHashChain(rows);
     });
 
     return { auditRows, verifyAuditChain };
