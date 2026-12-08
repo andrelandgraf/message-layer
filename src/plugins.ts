@@ -1,5 +1,7 @@
 import type { Server as HttpServer } from "node:http";
+import { Predicate, Result, Schema } from "effect";
 import type { ServerConfig } from "./config.js";
+import type { JsonObject } from "./core/schemas.js";
 import type { SqlDatabase } from "./db.js";
 import type { EventBus } from "./event-bus.js";
 import type { MessageLayerHttpApp } from "./http/app.js";
@@ -18,62 +20,153 @@ import { websocketPlugin } from "./plugins/websocket.js";
 import type { MessageLayerService } from "./service.js";
 import type { DomainEvent } from "./types.js";
 
-export type PluginLogger = (message: string) => unknown;
+export type PluginLogger = (message: string) => void;
 
 export type FetchHandler = (request: Request, ...args: unknown[]) => Promise<Response> | Response;
 
 export type FetchWrapper = (next: FetchHandler) => FetchHandler;
 
 export type PluginRuntimeContext = {
-  app: MessageLayerHttpApp;
-  db: SqlDatabase;
-  service: MessageLayerService;
-  bus: EventBus;
-  config: ServerConfig;
-  logger: PluginLogger;
-  env: NodeJS.ProcessEnv;
-  wrapFetch: (wrapper: FetchWrapper) => void;
+  readonly app: MessageLayerHttpApp;
+  readonly db: SqlDatabase;
+  readonly service: MessageLayerService;
+  readonly bus: EventBus;
+  readonly config: ServerConfig;
+  readonly logger: PluginLogger;
+  readonly env: NodeJS.ProcessEnv;
+  readonly wrapFetch: (wrapper: FetchWrapper) => void;
 };
 
 export type PluginSchemaDef = {
-  name: string;
-  sql: string[];
+  readonly name: string;
+  readonly sql: readonly string[];
 };
 
 export type ServerPlugin = {
-  name: string;
-  schemaSql?: PluginSchemaDef | PluginSchemaDef[];
-  setup?: (ctx: PluginRuntimeContext) => void | Promise<void>;
-  registerRoutes?: (ctx: PluginRuntimeContext) => void | Promise<void>;
-  onEvent?: (event: DomainEvent, ctx: PluginRuntimeContext) => void | Promise<void>;
-  onServerBound?: (server: HttpServer) => void | Promise<void>;
-  dispose?: () => void | Promise<void>;
+  readonly name: string;
+  readonly schemaSql?: PluginSchemaDef | readonly PluginSchemaDef[];
+  readonly setup?: (ctx: PluginRuntimeContext) => void | Promise<void>;
+  readonly registerRoutes?: (ctx: PluginRuntimeContext) => void | Promise<void>;
+  readonly onEvent?: (event: DomainEvent, ctx: PluginRuntimeContext) => void | Promise<void>;
+  readonly onServerBound?: (server: HttpServer) => void | Promise<void>;
+  readonly dispose?: () => void | Promise<void>;
 };
 
-export type PluginFactory = (options?: Record<string, unknown>) => ServerPlugin;
+export type PluginFactory = (options?: JsonObject) => ServerPlugin;
 
-export const builtInPluginFactories: Record<string, PluginFactory> = {
-  "request-logging": requestLoggingPlugin,
-  "health-meta": healthMetaPlugin,
-  "api-key-header-auth": apiKeyAuthPlugin,
-  "principal-token-auth": principalTokenAuthPlugin,
-  "event-logger": eventLoggerPlugin,
-  memory: memoryPlugin,
-  search: searchPlugin,
-  webhooks: webhookPlugin,
-  "durable-streams": durableStreamsPlugin,
-  "durable-streams-storage": durableStreamsStoragePlugin,
-  websocket: websocketPlugin,
-  "telegram-bridge": telegramBridgePlugin,
+const RequestLoggingOptionsSchema = Schema.Struct({
+  prefix: Schema.optional(Schema.String),
+});
+
+const HealthMetaOptionsSchema = Schema.Struct({
+  version: Schema.optional(Schema.String),
+});
+
+const ApiKeyOptionsSchema = Schema.Struct({
+  headerName: Schema.optional(Schema.String),
+  envKey: Schema.optional(Schema.String),
+  protectedPrefixes: Schema.Array(Schema.String).pipe(Schema.optional),
+  strict: Schema.optional(Schema.Boolean),
+});
+
+const WebSocketOptionsSchema = Schema.Struct({
+  path: Schema.optional(Schema.String),
+});
+
+const EventLoggerOptionsSchema = Schema.Struct({
+  prefix: Schema.optional(Schema.String),
+});
+
+const PrincipalTokenAuthOptionsSchema = Schema.Struct({
+  envKey: Schema.optional(Schema.String),
+  queryName: Schema.optional(Schema.String),
+  injectApiKey: Schema.optional(Schema.Boolean),
+  apiKeyEnvKey: Schema.optional(Schema.String),
+  apiKeyHeader: Schema.optional(Schema.String),
+  protectedPrefixes: Schema.Array(Schema.String).pipe(Schema.optional),
+  replayWindowSeconds: Schema.optional(Schema.Finite),
+});
+
+const decodeOptional = <A, I>(schema: Schema.Codec<A, I>, raw: JsonObject | undefined): A | undefined => {
+  if (raw === undefined) {
+    return undefined;
+  }
+
+  const decoded = Schema.decodeUnknownResult(schema)(raw);
+
+  return Result.isSuccess(decoded) ? decoded.success : undefined;
 };
+
+const runSequentially = async <T>(
+  items: readonly T[],
+  fn: (item: T) => Promise<void> | void,
+): Promise<void> => {
+  await items.reduce<Promise<void>>(
+    async (prev, item) => {
+      await prev;
+      await fn(item);
+    },
+    Promise.resolve(),
+  );
+};
+
+export const builtInPluginFactories = {
+  "request-logging": (options?: JsonObject) =>
+    requestLoggingPlugin(decodeOptional(RequestLoggingOptionsSchema, options)),
+  "health-meta": (options?: JsonObject) =>
+    healthMetaPlugin(decodeOptional(HealthMetaOptionsSchema, options)),
+  "api-key-header-auth": (options?: JsonObject) => {
+    const opts = decodeOptional(ApiKeyOptionsSchema, options);
+
+    return apiKeyAuthPlugin(
+      opts === undefined
+        ? undefined
+        : {
+            headerName: opts.headerName,
+            envKey: opts.envKey,
+            protectedPrefixes:
+              opts.protectedPrefixes === undefined ? undefined : [...opts.protectedPrefixes],
+            strict: opts.strict,
+          },
+    );
+  },
+  "principal-token-auth": (options?: JsonObject) => {
+    const opts = decodeOptional(PrincipalTokenAuthOptionsSchema, options);
+
+    return principalTokenAuthPlugin(
+      opts === undefined
+        ? undefined
+        : {
+            envKey: opts.envKey,
+            queryName: opts.queryName,
+            injectApiKey: opts.injectApiKey,
+            apiKeyEnvKey: opts.apiKeyEnvKey,
+            apiKeyHeader: opts.apiKeyHeader,
+            protectedPrefixes:
+              opts.protectedPrefixes === undefined ? undefined : [...opts.protectedPrefixes],
+            replayWindowSeconds: opts.replayWindowSeconds,
+          },
+    );
+  },
+  "event-logger": (options?: JsonObject) =>
+    eventLoggerPlugin(decodeOptional(EventLoggerOptionsSchema, options)),
+  memory: (options?: JsonObject) => memoryPlugin(options),
+  search: (options?: JsonObject) => searchPlugin(options),
+  webhooks: (options?: JsonObject) => webhookPlugin(options),
+  "durable-streams": (options?: JsonObject) => durableStreamsPlugin(options),
+  "durable-streams-storage": (options?: JsonObject) => durableStreamsStoragePlugin(options),
+  websocket: (options?: JsonObject) =>
+    websocketPlugin(decodeOptional(WebSocketOptionsSchema, options)),
+  "telegram-bridge": (options?: JsonObject) => telegramBridgePlugin(options),
+} satisfies Record<string, PluginFactory>;
 
 export type PluginSpec =
   | string
-  | { name: string; options?: Record<string, unknown> }
+  | { readonly name: string; readonly options?: JsonObject }
   | ServerPlugin;
 
 const isPluginInstance = (spec: PluginSpec): spec is ServerPlugin => {
-  if (typeof spec === "string") {
+  if (Predicate.isString(spec)) {
     return false;
   }
 
@@ -87,15 +180,28 @@ const isPluginInstance = (spec: PluginSpec): spec is ServerPlugin => {
   );
 };
 
-export const instantiatePlugins = (specs: PluginSpec[]): ServerPlugin[] =>
+const lookupBuiltInFactory = (name: string): PluginFactory | undefined => {
+  if (Object.hasOwn(builtInPluginFactories, name)) {
+    const entries: readonly (readonly [string, PluginFactory])[] =
+      Object.entries(builtInPluginFactories);
+
+    const match = entries.find(([key]) => key === name);
+
+    return match?.[1];
+  }
+
+  return undefined;
+};
+
+export const instantiatePlugins = (specs: readonly PluginSpec[]): ServerPlugin[] =>
   specs.map((spec) => {
     if (isPluginInstance(spec)) {
       return spec;
     }
 
-    const name = typeof spec === "string" ? spec : spec.name;
-    const options = typeof spec === "string" ? undefined : spec.options;
-    const factory = builtInPluginFactories[name];
+    const name = Predicate.isString(spec) ? spec : spec.name;
+    const options = Predicate.isString(spec) ? undefined : spec.options;
+    const factory = lookupBuiltInFactory(name);
 
     if (factory === undefined) {
       throw new Error(`unknown plugin: ${name}`);
@@ -104,11 +210,12 @@ export const instantiatePlugins = (specs: PluginSpec[]): ServerPlugin[] =>
     return factory(options);
   });
 
-export const resolvePlugins = (specs: PluginSpec[]): ServerPlugin[] => instantiatePlugins(specs);
+export const resolvePlugins = (specs: readonly PluginSpec[]): ServerPlugin[] =>
+  instantiatePlugins(specs);
 
 export const applyPluginsToApp = async (
   ctx: Omit<PluginRuntimeContext, "wrapFetch">,
-  plugins: ServerPlugin[],
+  plugins: readonly ServerPlugin[],
 ): Promise<() => Promise<void>> => {
   let currentFetch: FetchHandler = ctx.app.fetch.bind(ctx.app);
 
@@ -120,71 +227,80 @@ export const applyPluginsToApp = async (
     },
   };
 
-  const unsubs: (() => void)[] = [];
-
-  for (const plugin of plugins) {
-    if (plugin.onEvent !== undefined) {
-      const handler = plugin.onEvent.bind(plugin);
-
-      unsubs.push(ctx.bus.subscribe((event) => handler(event, runtimeCtx)));
+  const unsubs = plugins.flatMap((plugin) => {
+    if (plugin.onEvent === undefined) {
+      return [];
     }
-  }
 
-  for (const plugin of plugins) {
+    const handler = plugin.onEvent.bind(plugin);
+
+    return [
+      ctx.bus.subscribe(async (event) => {
+        await handler(event, runtimeCtx);
+      }),
+    ];
+  });
+
+  await runSequentially(plugins, async (plugin) => {
     await plugin.setup?.(runtimeCtx);
-  }
+  });
 
-  for (const plugin of plugins) {
+  await runSequentially(plugins, async (plugin) => {
     await plugin.registerRoutes?.(runtimeCtx);
-  }
+  });
 
   return async () => {
     for (const unsub of unsubs) {
       unsub();
     }
 
-    for (const plugin of plugins) {
+    await runSequentially(plugins, async (plugin) => {
       await plugin.dispose?.();
-    }
+    });
   };
 };
 
 export const notifyPluginsServerBound = async (
-  plugins: ServerPlugin[],
+  plugins: readonly ServerPlugin[],
   server: HttpServer,
 ): Promise<void> => {
-  for (const plugin of plugins) {
+  await runSequentially(plugins, async (plugin) => {
     await plugin.onServerBound?.(server);
+  });
+};
+
+const isSchemaDefList = (
+  value: PluginSchemaDef | readonly PluginSchemaDef[],
+): value is readonly PluginSchemaDef[] => Array.isArray(value);
+
+const normalizeSchemaDefs = (
+  schemaSql: PluginSchemaDef | readonly PluginSchemaDef[] | undefined,
+): readonly PluginSchemaDef[] => {
+  if (schemaSql === undefined) {
+    return [];
   }
+
+  return isSchemaDefList(schemaSql) ? schemaSql : [schemaSql];
 };
 
 export const applyPluginSchemas = async (
   db: SqlDatabase,
-  plugins: ServerPlugin[],
+  plugins: readonly ServerPlugin[],
   logger: PluginLogger = () => undefined,
 ): Promise<void> => {
-  for (const plugin of plugins) {
-    const defs =
-      plugin.schemaSql === undefined
-        ? []
-        : Array.isArray(plugin.schemaSql)
-          ? plugin.schemaSql
-          : [plugin.schemaSql];
+  await runSequentially(plugins, async (plugin) => {
+    const defs = normalizeSchemaDefs(plugin.schemaSql);
 
-    for (const def of defs) {
-      for (const statement of def.sql) {
+    await runSequentially(defs, async (def) => {
+      await runSequentially(def.sql, async (statement) => {
         const sql = statement.trim();
 
-        if (sql.length === 0) {
-          continue;
+        if (sql.length > 0) {
+          await db.query(sql);
         }
-
-        await db.query(sql);
-      }
+      });
 
       logger(`[plugin-schema] ${plugin.name}/${def.name} applied`);
-    }
-  }
+    });
+  });
 };
-
-export const createPlugins = resolvePlugins;
