@@ -6,6 +6,7 @@ import { createApp } from "../../src/http.js";
 import { InMemoryStorageAdapter } from "../../src/storage.js";
 import { MessageLayer } from "../../src/service.js";
 import { startServer } from "../../src/server-runtime.js";
+import { apiKeyAuthPlugin } from "../../src/plugins/api-key-auth.js";
 import { durableStreamsPlugin } from "../../src/plugins/durable-streams.js";
 import { durableStreamsStoragePlugin } from "../../src/plugins/durable-streams-storage.js";
 import { memoryPlugin } from "../../src/plugins/memory.js";
@@ -684,6 +685,81 @@ describe("Effect v4 migration regressions and security fixes", () => {
       await app.dispose();
       await service.dispose();
       await db.close?.();
+    }
+  });
+
+  test("api-key-header-auth cannot be bypassed with case variants, duplicate slashes, percent-encoded static segments, or semicolons", async () => {
+    const server = await startServer({
+      port: 0,
+      env: { MESSAGE_LAYER_API_KEY: "super-secret-key" },
+      config: {
+        port: 0,
+        storage: { adapter: "pglite", path: "memory://" },
+        artifacts: { kind: "memory", maxBytes: 1024 * 1024 },
+        plugins: [apiKeyAuthPlugin({ strict: true })],
+        auth: { provider: "none" },
+      },
+    });
+
+    try {
+      const forgedPrincipal = JSON.stringify({
+        actorId: "attacker",
+        orgId: "org_1",
+        scopes: ["org:admin", "channel:create"],
+        provider: "forged",
+      });
+
+      const bypassAttempts: Array<{ method: string; path: string; body?: string }> = [
+        { method: "POST", path: "/V1/orgs", body: JSON.stringify({ name: "pwned" }) },
+        { method: "GET", path: "//v1/channels" },
+        { method: "POST", path: "/%761/orgs", body: JSON.stringify({ name: "pwned" }) },
+      ];
+
+      const baseUrl = `http://127.0.0.1:${server.port}`;
+
+      for (const attempt of bypassAttempts) {
+        const res = await fetch(`${baseUrl}${attempt.path}`, {
+          method: attempt.method,
+          headers: {
+            "content-type": "application/json",
+            "x-principal": forgedPrincipal,
+          },
+          body: attempt.body,
+        });
+        expect(res.status, `${attempt.method} ${attempt.path}`).toBe(404);
+      }
+
+      // Semicolon path parameter is not stripped into /v1/orgs.
+      const semicolonRes = await fetch(`${baseUrl}/v1/orgs;bypass`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": "super-secret-key",
+        },
+        body: JSON.stringify({ name: "pwned" }),
+      });
+      expect(semicolonRes.status).toBe(404);
+
+      // Canonical /v1/ path still requires the API key.
+      const unauth = await fetch(`${baseUrl}/v1/orgs`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: "no-key" }),
+      });
+      expect(unauth.status).toBe(401);
+
+      // Valid API key succeeds.
+      const authed = await fetch(`${baseUrl}/v1/orgs`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": "super-secret-key",
+        },
+        body: JSON.stringify({ name: "valid-org" }),
+      });
+      expect(authed.status).toBe(200);
+    } finally {
+      await server.close();
     }
   });
 });

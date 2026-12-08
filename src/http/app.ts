@@ -225,7 +225,17 @@ export class MessageLayerHttpApp {
 
     const serviceContextLayer = Layer.effectContext(this.service.runtime.contextEffect);
     const appLayer = Layer.merge(this.toRouterLayer(), serviceContextLayer);
-    const { handler, dispose } = HttpRouter.toWebHandler(appLayer, { disableLogger: true });
+
+    const { handler, dispose } = HttpRouter.toWebHandler(appLayer, {
+      disableLogger: true,
+      routerConfig: {
+        caseSensitive: true,
+        ignoreTrailingSlash: false,
+        ignoreDuplicateSlashes: false,
+        useSemicolonDelimiter: false,
+        decodeStaticPath: false,
+      },
+    });
 
     this.compiledHandler = handler;
     this.compiledDispose = dispose;
