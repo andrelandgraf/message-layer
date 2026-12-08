@@ -58,7 +58,7 @@ const CommitBodySchema = Schema.Struct({
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    throw new ValidationError("invalid request");
+    throw new ValidationError(String(result.failure));
   }
   return result.success;
 }
@@ -402,7 +402,16 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
           const body = decodeOrThrow(AppendChunksBodySchema, await c.req.json());
           const now = new Date().toISOString();
           const nextOffset = await ctx.db.tx(async (tx) => {
-            const locked = await loadStream(tx.query.bind(tx), streamId);
+            const lockedRes = await tx.query<DurableStreamRow>(
+              `SELECT id,org_id,actor_id,target_stream_id,target_stream_type,
+                      content_type,status,latest_offset,committed_message_id,
+                      metadata_json,created_at,updated_at,closed_at
+                 FROM durable_streams
+                WHERE id=?
+                FOR UPDATE`,
+              [streamId],
+            );
+            const locked = lockedRes.rows[0] ?? null;
             if (!locked) {
               throw new ValidationError("stream not found");
             }
@@ -537,11 +546,21 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
             : 0;
           const encoder = new TextEncoder();
 
+          const streamAbort = new AbortController();
+          const reqSignal = c.req.raw.signal;
+          const forwardAbort = () => streamAbort.abort();
+          if (reqSignal.aborted) {
+            streamAbort.abort();
+          } else {
+            reqSignal.addEventListener("abort", forwardAbort, { once: true });
+          }
+
           const body = new ReadableStream<Uint8Array>({
             start: async (controller) => {
               let offset = startOffset;
-              const signal = c.req.raw.signal;
+              const signal = streamAbort.signal;
               const writeEvent = (event: string, payload: Record<string, unknown>) => {
+                if (signal.aborted) return;
                 controller.enqueue(
                   encoder.encode(
                     `event: ${event}\ndata: ${JSON.stringify(payload)}\n\n`,
@@ -586,8 +605,16 @@ export function durableStreamsPlugin(options?: Record<string, unknown>): ServerP
                     error instanceof Error ? error.message : "tail stream failed",
                 });
               } finally {
-                controller.close();
+                reqSignal.removeEventListener("abort", forwardAbort);
+                try {
+                  controller.close();
+                } catch {
+                  // stream already cancelled or closed
+                }
               }
+            },
+            cancel: () => {
+              streamAbort.abort();
             },
           });
 

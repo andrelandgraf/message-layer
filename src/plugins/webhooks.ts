@@ -64,7 +64,7 @@ const BoolQuerySchema = Schema.optional(Schema.Literals(["true", "false"]));
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    throw new ValidationError("invalid request");
+    throw new ValidationError(String(result.failure));
   }
   return result.success;
 }
@@ -93,7 +93,7 @@ function safeJsonParse(raw: string): Record<string, unknown> {
   }
 }
 
-function dispatchPinnedWebhookRequest(
+export function dispatchPinnedWebhookRequest(
   resolved: ResolvedWebhookEndpoint,
   headers: Record<string, string>,
   body: string,
@@ -464,8 +464,7 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
             responseBody = await response.text();
             success = response.ok;
           } else {
-            // Resolve and pin the validated IP(s) so the outbound socket never
-            // re-queries DNS and cannot be redirected to a private address.
+            // Connect directly to the validated IPs with a custom lookup and reject 3xx responses.
             const resolved = await resolveSafeWebhookEndpoint(sub.endpoint, endpointCheckOptions);
             const response = await dispatchPinnedWebhookRequest(resolved, headers, body, timeoutMs);
             statusCode = response.statusCode;

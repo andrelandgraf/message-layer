@@ -115,7 +115,7 @@ const CloseBodySchema = Schema.Struct({
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    throw new ValidationError("invalid request");
+    throw new ValidationError(String(result.failure));
   }
   return result.success;
 }
@@ -364,7 +364,7 @@ export function durableStreamsStoragePlugin(
               `SELECT id,org_id,actor_id,target_stream_id,target_stream_type,
                       content_type,chunk_count,byte_count,status,committed_message_id,
                       metadata_json,created_at,updated_at,closed_at
-                 FROM dss_streams WHERE id=? LIMIT 1`,
+                 FROM dss_streams WHERE id=? FOR UPDATE`,
               [streamId],
             );
             const locked = lockedRes.rows[0];
@@ -473,12 +473,22 @@ export function durableStreamsStoragePlugin(
           const startOffset = Math.max(0, Number(c.req.query("offset") ?? "0"));
           const encoder = new TextEncoder();
 
+          const streamAbort = new AbortController();
+          const reqSignal = c.req.raw.signal;
+          const forwardAbort = () => streamAbort.abort();
+          if (reqSignal.aborted) {
+            streamAbort.abort();
+          } else {
+            reqSignal.addEventListener("abort", forwardAbort, { once: true });
+          }
+
           const body = new ReadableStream<Uint8Array>({
             start: async (controller) => {
               let offset = startOffset;
-              const signal = c.req.raw.signal;
+              const signal = streamAbort.signal;
 
               const emit = (event: string, data: Record<string, unknown>) => {
+                if (signal.aborted) return;
                 controller.enqueue(
                   encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`),
                 );
@@ -513,8 +523,16 @@ export function durableStreamsStoragePlugin(
               } catch (err) {
                 emit("error", { message: err instanceof Error ? err.message : "tail failed" });
               } finally {
-                controller.close();
+                reqSignal.removeEventListener("abort", forwardAbort);
+                try {
+                  controller.close();
+                } catch {
+                  // stream already cancelled or closed
+                }
               }
+            },
+            cancel: () => {
+              streamAbort.abort();
             },
           });
 

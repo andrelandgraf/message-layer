@@ -193,6 +193,8 @@ export const createPostgresDatabase = async (connectionString: string): Promise<
 
   const pool = new Pool({
     connectionString,
+    // Neon pooler requires TLS. `pg` accepts this shape in Node and ignores it
+    // for local plain-text Postgres URLs.
     ssl: { rejectUnauthorized: false },
   });
 

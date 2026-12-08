@@ -28,8 +28,15 @@ export function createPiSessionDriver(): AgentSessionDriver {
       });
       await resourceLoader.reload();
 
+      const resolvedModel = model
+        ? modelRegistry.find(model.provider, model.id)
+        : undefined;
+      if (model && !resolvedModel) {
+        throw new Error(`Unknown model: ${model.provider}/${model.id}`);
+      }
+
       const { session } = await piMod.createAgentSession({
-        model: model as never,
+        model: resolvedModel,
         tools: piMod.createCodingTools(cwd),
         cwd,
         sessionManager: piMod.SessionManager.inMemory(),

@@ -8,7 +8,7 @@ import { connect } from "./db.js";
 import type { SqlDatabase } from "./db.js";
 import { InProcessEventBus } from "./event-bus.js";
 import type { EventBus } from "./event-bus.js";
-import { createApp, toEffectWebHandler } from "./http.js";
+import { createApp, registerNodeRequestAbortSignal, toEffectWebHandler } from "./http.js";
 import {
   applyPluginSchemas,
   applyPluginsToApp,
@@ -138,7 +138,21 @@ export const startServer = async (options: StartServerOptions = {}): Promise<Run
     NodeHttpServer.makeHandler(toEffectWebHandler(app), { scope: serverScope }),
   );
 
-  const httpServer = createServer(nodeHandler);
+  const httpServer = createServer((req, res) => {
+    const controller = new AbortController();
+
+    const abortOnDisconnect = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+
+    res.once("close", abortOnDisconnect);
+    req.once("aborted", abortOnDisconnect);
+    registerNodeRequestAbortSignal(req, controller.signal);
+    nodeHandler(req, res);
+  });
+
   const port = options.port ?? config.port;
 
   await listenServer(httpServer, port);

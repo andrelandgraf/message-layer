@@ -371,7 +371,7 @@ Agent-specific guidance for this repository:
 Before editing code, read `CONTRIBUTING.md` for the project layout and the
 "no mocks" test rule. When in doubt:
 
-- All state transitions go through `src/service.ts`.
+- All state transitions go through `src/core/` (exposed via `MessageLayer` and `buildMessageLayerLive` in `src/service.ts`).
 - Every state transition emits a `DomainEvent` on the shared `EventBus`.
 - Privacy + permission checks live in the service, never in HTTP handlers.
 - WebSocket and HTTP are both transports on top of the same service; adding

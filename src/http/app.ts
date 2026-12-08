@@ -1,5 +1,7 @@
-import { Effect, Layer, Predicate, Schema } from "effect";
-import { HttpEffect, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import type { IncomingMessage } from "node:http";
+import { Effect, Layer, Predicate, Result, Schema } from "effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { TransportError } from "../core/errors.js";
 import type { MessageLayer } from "../core/facade.js";
 import type { MessageLayerServices } from "../core/layer.js";
 import type { JsonValue } from "../core/schemas.js";
@@ -187,7 +189,7 @@ export class MessageLayerHttpApp {
       const disposeFn = this.compiledDispose;
       this.compiledDispose = null;
       this.compiledHandler = null;
-      void disposeFn();
+      void disposeFn().catch(() => undefined);
     }
   }
 
@@ -197,7 +199,7 @@ export class MessageLayerHttpApp {
     }
 
     const appLayer = Layer.merge(this.toRouterLayer(), this.service.layer);
-    const { handler, dispose } = HttpRouter.toWebHandler(appLayer);
+    const { handler, dispose } = HttpRouter.toWebHandler(appLayer, { disableLogger: true });
     this.compiledHandler = handler;
     this.compiledDispose = dispose;
 
@@ -211,7 +213,51 @@ export class MessageLayerHttpApp {
   }
 }
 
+const nodeRequestAbortSignals = new WeakMap<object, AbortSignal>();
+
+export const registerNodeRequestAbortSignal = (
+  source: IncomingMessage,
+  signal: AbortSignal,
+): void => {
+  nodeRequestAbortSignals.set(source, signal);
+};
+
 export const toEffectWebHandler = (
   app: MessageLayerHttpApp,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse, never, HttpServerRequest.HttpServerRequest> =>
-  HttpEffect.fromWebHandler(async (request) => app.fetch(request)).pipe(Effect.orDie);
+  Effect.interruptible(
+    Effect.gen(function* () {
+      const request = yield* HttpServerRequest.HttpServerRequest;
+      const context = yield* Effect.context<HttpServerRequest.HttpServerRequest>();
+
+      const response = yield* Effect.tryPromise({
+        try: async (fiberSignal) => {
+          const nodeSignal = Predicate.isObject(request.source)
+            ? nodeRequestAbortSignals.get(request.source)
+            : undefined;
+
+          const signal =
+            nodeSignal === undefined ? fiberSignal : AbortSignal.any([fiberSignal, nodeSignal]);
+
+          const webReqResult = HttpServerRequest.toWebResult(request, {
+            signal,
+            context,
+          });
+
+          if (Result.isFailure(webReqResult)) {
+            throw webReqResult.failure;
+          }
+
+          return app.fetch(webReqResult.success);
+        },
+        catch: (cause) =>
+          TransportError.make({
+            operation: "http.to_effect_web_handler",
+            message: cause instanceof Error ? cause.message : String(cause),
+            cause,
+          }),
+      });
+
+      return HttpServerResponse.fromWeb(response);
+    }),
+  ).pipe(Effect.orDie);

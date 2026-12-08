@@ -693,8 +693,12 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
 
         let parsed: typeof SearchQuerySchema.Type;
         try {
+          const rawQ = c.req.query("q") ?? "";
+          if (rawQ.trim().length === 0) {
+            throw new ValidationError("q is required");
+          }
           const decoded = Schema.decodeUnknownResult(SearchQuerySchema)({
-            q: c.req.query("q") ?? "",
+            q: rawQ,
             entityTypes: parseCsv(c.req.query("entityTypes"))?.filter(
               (v): v is SearchEntityType => SEARCH_ENTITY_VALUES.includes(v as SearchEntityType),
             ),
@@ -708,7 +712,7 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
           if (Result.isFailure(decoded)) {
-            throw new ValidationError("invalid search query");
+            throw new ValidationError(String(decoded.failure));
           }
           parsed = decoded.success;
         } catch (error) {
@@ -759,12 +763,16 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
 
         let parsed: typeof SuggestQuerySchema.Type;
         try {
+          const rawQ = c.req.query("q") ?? "";
+          if (rawQ.trim().length === 0) {
+            throw new ValidationError("q is required");
+          }
           const decoded = Schema.decodeUnknownResult(SuggestQuerySchema)({
-            q: c.req.query("q") ?? "",
+            q: rawQ,
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
           if (Result.isFailure(decoded)) {
-            throw new ValidationError("invalid suggest query");
+            throw new ValidationError(String(decoded.failure));
           }
           parsed = decoded.success;
         } catch (error) {

@@ -6,7 +6,11 @@ import { registerMessageRoutes } from "./http/routes-messages.js";
 import { registerOrgRoutes } from "./http/routes-orgs.js";
 import { registerResourceRoutes } from "./http/routes-resources.js";
 
-export { MessageLayerHttpApp, toEffectWebHandler } from "./http/app.js";
+export {
+  MessageLayerHttpApp,
+  registerNodeRequestAbortSignal,
+  toEffectWebHandler,
+} from "./http/app.js";
 
 export type {
   EffectRouteHandler,

@@ -73,7 +73,7 @@ const TelegramUpdateSchema = Schema.Struct({
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    throw new ValidationError("invalid request");
+    throw new ValidationError(String(result.failure));
   }
   return result.success;
 }

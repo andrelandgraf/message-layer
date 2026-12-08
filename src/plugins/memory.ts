@@ -821,7 +821,7 @@ export function memoryPlugin(_options?: Record<string, unknown>): ServerPlugin {
           const body = await c.req.json().catch(() => ({}));
           const decoded = Schema.decodeUnknownResult(PromoteBodySchema)(body ?? {});
           if (Result.isFailure(decoded)) {
-            throw new ValidationError("invalid request");
+            throw new ValidationError(String(decoded.failure));
           }
           summary = decoded.success.summary;
         } catch (error) {

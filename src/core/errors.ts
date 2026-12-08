@@ -161,17 +161,17 @@ export const toHttpErrorPayload = (error: MessageLayerDomainError): HttpErrorPay
         code: "VALIDATION",
       },
     })),
-    Match.tag("DatabaseError", (err) => ({
+    Match.tag("DatabaseError", () => ({
       status: 500,
       body: {
-        error: err.message,
+        error: "unexpected error",
         code: "ERROR",
       },
     })),
-    Match.tag("StorageError", (err) => ({
+    Match.tag("StorageError", () => ({
       status: 500,
       body: {
-        error: err.message,
+        error: "unexpected error",
         code: "ERROR",
       },
     })),

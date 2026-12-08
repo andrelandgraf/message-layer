@@ -1,4 +1,4 @@
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Effect, Exit, Layer, Schema } from "effect";
 import type { AcquiredTxClient, DbClient, QueryResultRow, SqlDatabase, SqlValue } from "../db.js";
 import { DatabaseError } from "./errors.js";
 
@@ -102,15 +102,11 @@ const wrapDbClient = (client: DbClient): SqlTransaction => {
   };
 };
 
-const acquireConnection = (db: SqlDatabase): Effect.Effect<AcquiredTxClient, DatabaseError> =>
+const acquireConnection = (
+  acquire: () => Promise<AcquiredTxClient>,
+): Effect.Effect<AcquiredTxClient, DatabaseError> =>
   Effect.tryPromise({
-    try: async () => {
-      if (db.acquireTxClient !== undefined) {
-        return db.acquireTxClient();
-      }
-
-      return { client: db, release: async () => undefined };
-    },
+    try: async () => acquire(),
     catch: (cause) =>
       DatabaseError.make({
         operation: "db.tx.acquire",
@@ -122,12 +118,57 @@ const acquireConnection = (db: SqlDatabase): Effect.Effect<AcquiredTxClient, Dat
 const releaseConnection = (acquired: AcquiredTxClient): Effect.Effect<void> =>
   Effect.promise(async () => acquired.release());
 
-const runTransaction = <A, E>(
+const runCallbackTransaction = <A, E>(
   db: SqlDatabase,
   fn: (tx: SqlTransaction) => Effect.Effect<A, E>,
 ): Effect.Effect<A, E | DatabaseError> =>
-  Effect.acquireUseRelease(
-    acquireConnection(db),
+  Effect.gen(function* () {
+    const context = yield* Effect.context();
+    let capturedFailure: Exit.Failure<A, E> | null = null;
+
+    const outcome = yield* Effect.tryPromise({
+      try: async () =>
+        db.tx(async (txClient) => {
+          const exit = await Effect.runPromiseExitWith(context)(fn(wrapDbClient(txClient)));
+
+          if (Exit.isFailure(exit)) {
+            capturedFailure = exit;
+            throw new Error("effect transaction rollback");
+          }
+
+          return exit.value;
+        }),
+      catch: (cause) =>
+        DatabaseError.make({
+          operation: "db.tx",
+          message: cause instanceof Error ? cause.message : String(cause),
+          cause,
+        }),
+    }).pipe(
+      Effect.catch((dbError): Effect.Effect<A, E | DatabaseError> => {
+        if (capturedFailure !== null) {
+          return Effect.failCause(capturedFailure.cause);
+        }
+
+        return Effect.fail(dbError);
+      }),
+    );
+
+    return outcome;
+  }).pipe(Effect.withSpan("db.tx"));
+
+const runTransaction = <A, E>(
+  db: SqlDatabase,
+  fn: (tx: SqlTransaction) => Effect.Effect<A, E>,
+): Effect.Effect<A, E | DatabaseError> => {
+  const acquire = db.acquireTxClient;
+
+  if (acquire === undefined) {
+    return runCallbackTransaction(db, fn);
+  }
+
+  return Effect.acquireUseRelease(
+    acquireConnection(async () => acquire.call(db)),
     (acquired) => {
       const tx = wrapDbClient(acquired.client);
 
@@ -139,6 +180,7 @@ const runTransaction = <A, E>(
     },
     releaseConnection,
   ).pipe(Effect.withSpan("db.tx"));
+};
 
 export type DatabaseApi = {
   readonly raw: SqlDatabase;
