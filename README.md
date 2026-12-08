@@ -4,7 +4,7 @@ A headless messaging and coordination layer for humans, agents, and apps.
 
 - **Messages are the center.** Actions, permissions, knowledge, and audit all flow through typed, append-only messages.
 - **Minimal core, everything else is a plugin.** Core owns orgs, actors, channels, threads, messages, permissions, privacy, and audit.
-- **One system, multiple modes.** Same service boots against PGlite (local/in-process) or Postgres via the same `SqlDatabase` interface.
+- **One system, multiple modes.** Same service boots against PGlite (local/in-process) or Postgres via the same `SqlDatabase` interface (`query`, `tx`, and `acquireTxClient`).
 - **Transport is swappable.** HTTP for commands, WebSocket for realtime push.
 - **Permission-first.** Denials can be auto-converted into permission requests; approvals automatically issue grants.
 - **Privacy is a hard boundary.** Private channels are invisible to non-members over HTTP and WebSocket.

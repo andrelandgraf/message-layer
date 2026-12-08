@@ -540,7 +540,7 @@ describe("Effect v4 migration regressions and security fixes", () => {
       query: (sql, params) => realDb.query(sql, params),
       tx: (fn) => realDb.tx(fn),
       acquireTxClient: async () => {
-        const acquired = await realDb.acquireTxClient!();
+        const acquired = await realDb.acquireTxClient();
         return {
           client: {
             query: async <T extends Record<string, unknown>>(
@@ -668,7 +668,6 @@ describe("Effect v4 migration regressions and security fixes", () => {
         expect(body.code).toBe("VALIDATION");
       }
 
-      // Also verify body schema errors include the field path without SchemaError(...) wrapper.
       const badOrg = await app.fetch(
         new Request("http://localhost/v1/orgs", {
           method: "POST",
@@ -688,7 +687,7 @@ describe("Effect v4 migration regressions and security fixes", () => {
     }
   });
 
-  test("api-key-header-auth cannot be bypassed with case variants, duplicate slashes, percent-encoded static segments, or semicolons", async () => {
+  test("api-key-header-auth cannot be bypassed with case variants, duplicate slashes, or percent-encoded static segments", async () => {
     const server = await startServer({
       port: 0,
       env: { MESSAGE_LAYER_API_KEY: "super-secret-key" },
@@ -729,7 +728,6 @@ describe("Effect v4 migration regressions and security fixes", () => {
         expect(res.status, `${attempt.method} ${attempt.path}`).toBe(404);
       }
 
-      // Semicolon path parameter is not stripped into /v1/orgs.
       const semicolonRes = await fetch(`${baseUrl}/v1/orgs;bypass`, {
         method: "POST",
         headers: {
@@ -740,7 +738,6 @@ describe("Effect v4 migration regressions and security fixes", () => {
       });
       expect(semicolonRes.status).toBe(404);
 
-      // Canonical /v1/ path still requires the API key.
       const unauth = await fetch(`${baseUrl}/v1/orgs`, {
         method: "POST",
         headers: { "content-type": "application/json" },
@@ -748,7 +745,6 @@ describe("Effect v4 migration regressions and security fixes", () => {
       });
       expect(unauth.status).toBe(401);
 
-      // Valid API key succeeds.
       const authed = await fetch(`${baseUrl}/v1/orgs`, {
         method: "POST",
         headers: {

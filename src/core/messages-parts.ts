@@ -88,24 +88,26 @@ export const buildCommandInvokeRequestContext = (
 
 const resolveLongFormCommand = (
   db: DatabaseApi,
-  orgId: string,
-  channelId: string,
-  rawCommand: string,
+  input: {
+    readonly orgId: string;
+    readonly channelId: string;
+    readonly rawCommand: string;
+    readonly colonIdx: number;
+  },
 ) =>
   Effect.gen(function* () {
-    const colonIdx = rawCommand.indexOf(":");
-    const ownerName = rawCommand.slice(0, colonIdx).trim();
-    const cmdName = rawCommand.slice(colonIdx + 1).trim();
+    const ownerName = input.rawCommand.slice(0, input.colonIdx).trim();
+    const cmdName = input.rawCommand.slice(input.colonIdx + 1).trim();
 
     if (ownerName.length === 0 || cmdName.length === 0) {
       return yield* ValidationFailedError.make({
-        message: `invalid long-form command syntax: ${rawCommand}`,
+        message: `invalid long-form command syntax: ${input.rawCommand}`,
       });
     }
 
     const ownerRow = yield* db.queryRowOne(
       "SELECT id FROM actors WHERE org_id=? AND display_name=? LIMIT 1",
-      [orgId, ownerName],
+      [input.orgId, ownerName],
       IdRowSchema,
     );
 
@@ -118,7 +120,7 @@ const resolveLongFormCommand = (
         WHERE org_id=? AND owner_actor_id=? AND name=? AND status='active'
         ORDER BY CASE WHEN channel_id=? THEN 0 ELSE 1 END ASC
         LIMIT 1`,
-      [orgId, ownerRow.id, cmdName, channelId],
+      [input.orgId, ownerRow.id, cmdName, input.channelId],
       LongFormCommandRowSchema,
     );
 
@@ -134,8 +136,10 @@ const resolveSingleCommand = (
   rawCommand: string,
 ) =>
   Effect.gen(function* () {
-    if (rawCommand.includes(":") && rawCommand.indexOf(":") > 0) {
-      return yield* resolveLongFormCommand(db, orgId, channelId, rawCommand);
+    const colonIdx = rawCommand.indexOf(":");
+
+    if (colonIdx > 0) {
+      return yield* resolveLongFormCommand(db, { orgId, channelId, rawCommand, colonIdx });
     }
 
     const cmdRows = yield* db.queryRows(

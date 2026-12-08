@@ -1,6 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { Effect, Layer, Match, Predicate, Result, Schema } from "effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { FindMyWay, HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { TransportError } from "../core/errors.js";
 import type { MessageLayer } from "../core/facade.js";
 import type { MessageLayerServices } from "../core/layer.js";
@@ -228,13 +228,7 @@ export class MessageLayerHttpApp {
 
     const { handler, dispose } = HttpRouter.toWebHandler(appLayer, {
       disableLogger: true,
-      routerConfig: {
-        caseSensitive: true,
-        ignoreTrailingSlash: false,
-        ignoreDuplicateSlashes: false,
-        useSemicolonDelimiter: false,
-        decodeStaticPath: false,
-      },
+      routerConfig: FindMyWay.strictConfig,
     });
 
     this.compiledHandler = handler;
