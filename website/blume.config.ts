@@ -4,6 +4,9 @@ import { orama } from "blume/search";
 export default defineConfig({
   title: "message-layer",
   description: "Headless messaging and coordination layer for humans, agents and apps.",
+  deployment: {
+    site: "https://message-layer.dev",
+  },
   logo: {
     image: "/logo.svg",
     text: "message-layer",
@@ -47,8 +50,8 @@ export default defineConfig({
     llmsTxt: true,
   },
   seo: {
-    og: { enabled: false },
-    sitemap: false,
+    og: { enabled: true },
+    sitemap: true,
     robots: true,
     structuredData: true,
   },
