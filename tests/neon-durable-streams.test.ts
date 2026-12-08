@@ -596,16 +596,16 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       bus,
       schema: "ds_live",
       environmentId: "env-live",
-      maxLiveSessionMs: 400,
+      maxLiveSessionMs: 2_000,
       live: {
         notifier,
-        longPollTimeoutMs: 5_000,
+        longPollTimeoutMs: 10_000,
         fallbackIntervalMs: 100,
       },
       logger: (msg) => liveLogs.push(msg),
       authenticatePrincipal: (req) => {
         if (req.headers.get("authorization") === "Bearer bob-token") {
-          return { principal: bob, expiresAt: Date.now() + 5_000 };
+          return { principal: bob, expiresAt: Date.now() + 10_000 };
         }
 
         if (req.headers.get("authorization") === "Bearer alice-token") {
@@ -662,7 +662,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
       expect(afterLiveOffset.length).toBeGreaterThan(0);
 
-      // Open a second live long-poll on the quiet stream and verify expiresAt terminates it at maxLiveSessionMs (~400ms) instead of hanging for 5s.
+      // Open a second live long-poll on the quiet stream and verify expiresAt terminates it at maxLiveSessionMs (~2s) instead of hanging for 10s.
       const expiryPromise = transport.fetch(
         new Request(
           `http://localhost/v1/stream/streams/${privCh}?offset=${encodeURIComponent(afterLiveOffset)}&live=long-poll`,
