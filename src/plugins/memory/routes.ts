@@ -49,16 +49,21 @@ const collectSearchCandidates = async (
     streamIdFilter !== undefined && streamIdFilter.length > 0 ? streamIdFilter : null;
 
   const visibleStreamIds = await visibleStreamIdsFor(ctx, principal, normalizedFilter);
+  const perStream: MemoryUnit[] = [];
 
-  const perStream = await Promise.all(
-    visibleStreamIds.map(async (sid) => listMemoryRowsForStream(ctx, principal.orgId, sid)),
-  );
+  // oxlint-disable-next-line anti-slop-martinfowler/loops -- sequential stream fetches bound per-request DB fan-out
+  for (const sid of visibleStreamIds) {
+    // oxlint-disable-next-line no-await-in-loop -- bound per-request DB fan-out across visible streams
+    const units = await listMemoryRowsForStream(ctx, principal.orgId, sid);
+
+    perStream.push(...units);
+  }
 
   const promoted =
     normalizedFilter === null ? await listPromotedMemoryRows(ctx, principal.orgId) : [];
 
   const deduped = new Map(
-    [...perStream.flat(), ...promoted].map((unit) => [unit.id, unit] as const),
+    [...perStream, ...promoted].map((unit) => [unit.id, unit] as const),
   );
 
   return [...deduped.values()];

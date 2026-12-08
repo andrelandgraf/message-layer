@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, test } from "vitest";
 // Some tests manage their own db lifecycle without using `harness`.
 // The outer `harness` is reset in beforeEach so the afterEach hook never
 // re-closes a database created in a previous test.
-import { connect, type SqlDatabase } from "../../src/db.js";
+import { Schema } from "effect";
+import { SqlDecodeError, connect, decodeSqlRow, type SqlDatabase } from "../../src/db.js";
+import { durableStreamErrorResponse } from "../../src/plugins/durable-streams/shared.js";
 import { InProcessEventBus } from "../../src/event-bus.js";
 import { createApp } from "../../src/http.js";
 import { applyPluginSchemas, applyPluginsToApp, resolvePlugins } from "../../src/plugins.js";
@@ -469,6 +471,118 @@ describe("built-in plugins", () => {
 
   test("unknown plugin name throws during resolution", () => {
     expect(() => resolvePlugins(["nope"])).toThrow(/unknown plugin/);
+  });
+
+  test("plugin validation errors surface specific messages and SqlDecodeError maps to 500", async () => {
+    harness = await makeHarness(["webhooks", "durable-streams", "durable-streams-storage"]);
+    const orgId = await harness.service.createOrg("validation-org");
+    const adminId = await harness.service.createActor(orgId, "human", "Admin");
+    const otherId = await harness.service.createActor(orgId, "agent", "ScopeOnlyAgent");
+
+    const admin: Principal = {
+      actorId: adminId,
+      orgId,
+      scopes: ["webhook:subscribe", "durable_stream:write", "durable_stream:read"],
+      provider: "test",
+    };
+    const scopeOnly: Principal = {
+      actorId: otherId,
+      orgId,
+      scopes: ["durable_stream:write", "durable_stream:read"],
+      provider: "test",
+    };
+
+    const badWebhook = await harness.app.fetch(
+      new Request("http://localhost/v1/webhooks/subscriptions", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-principal": JSON.stringify(admin),
+        },
+        body: JSON.stringify({ endpoint: "not-a-url", eventTypes: [] }),
+      }),
+    );
+    expect(badWebhook.status).toBe(400);
+    const badWebhookJson = (await badWebhook.json()) as { code: string; error: string };
+    expect(badWebhookJson.code).toBe("VALIDATION");
+    expect(badWebhookJson.error).not.toBe("validation error");
+    expect(badWebhookJson.error.length).toBeGreaterThan(0);
+
+    const created = await harness.app.fetch(
+      new Request("http://localhost/v1/durable-streams", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-principal": JSON.stringify(admin),
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(created.status).toBe(200);
+    const { durableStreamId } = (await created.json()) as { durableStreamId: string };
+
+    const badAppend = await harness.app.fetch(
+      new Request(`http://localhost/v1/durable-streams/${durableStreamId}/chunks`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-principal": JSON.stringify(admin),
+        },
+        body: JSON.stringify({ chunks: [] }),
+      }),
+    );
+    expect(badAppend.status).toBe(400);
+    const badAppendJson = (await badAppend.json()) as { code: string; error: string };
+    expect(badAppendJson.code).toBe("VALIDATION");
+    expect(badAppendJson.error).not.toBe("validation error");
+    expect(badAppendJson.error.length).toBeGreaterThan(0);
+
+    // Storage-backed durable streams require explicit grants (not scopes) for non-owners.
+    const dssCreate = await harness.app.fetch(
+      new Request("http://localhost/v1/durable-streams-storage", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-principal": JSON.stringify(admin),
+        },
+        body: JSON.stringify({}),
+      }),
+    );
+    expect(dssCreate.status).toBe(200);
+    const { durableStreamId: dssId } = (await dssCreate.json()) as { durableStreamId: string };
+
+    const dssReadDenied = await harness.app.fetch(
+      new Request(`http://localhost/v1/durable-streams-storage/${dssId}/read`, {
+        method: "GET",
+        headers: { "x-principal": JSON.stringify(scopeOnly) },
+      }),
+    );
+    expect(dssReadDenied.status).toBe(403);
+
+    const dssWriteDenied = await harness.app.fetch(
+      new Request(`http://localhost/v1/durable-streams-storage/${dssId}/chunks`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-principal": JSON.stringify(scopeOnly),
+        },
+        body: JSON.stringify({ chunks: [{ text: "blocked" }] }),
+      }),
+    );
+    expect(dssWriteDenied.status).toBe(403);
+
+    // decodeSqlRow throws SqlDecodeError and durableStreamErrorResponse maps it to 500.
+    let caught: unknown;
+    try {
+      decodeSqlRow(Schema.Struct({ id: Schema.String }), { id: 123 }, "test_table");
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(SqlDecodeError);
+    const errRes = durableStreamErrorResponse(caught as Error);
+    expect(errRes.status).toBe(500);
+    const errBody = (await errRes.json()) as { code: string; error: string };
+    expect(errBody).toEqual({ error: "internal error", code: "ERROR" });
   });
 });
 

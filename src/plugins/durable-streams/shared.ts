@@ -1,6 +1,7 @@
 import { Result, Schema } from "effect";
 import { JsonRecordSchema, formatSchemaError } from "../../core/schemas.js";
 import type { JsonObject } from "../../core/schemas.js";
+import { SqlDecodeError } from "../../db.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
 import { PermissionError, StreamTypeSchema, ValidationError } from "../../types.js";
 import type { Principal } from "../../types.js";
@@ -123,6 +124,10 @@ export const durableStreamErrorResponse = (error: Error): Response => {
 
   if (error instanceof ValidationError) {
     return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
+  }
+
+  if (error instanceof SqlDecodeError) {
+    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
   }
 
   return Response.json({ error: error.message, code: "ERROR" }, { status: 400 });

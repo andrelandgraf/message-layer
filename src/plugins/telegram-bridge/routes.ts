@@ -1,4 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
+import { SqlDecodeError } from "../../db.js";
 import type { HttpRouteContext } from "../../http/app.js";
 import { parsePrincipalHeader } from "../../http/helpers.js";
 import type { PluginRuntimeContext } from "../../plugins.js";
@@ -35,6 +36,10 @@ const errorResponse = (error: Error): Response => {
 
   if (error instanceof ValidationError) {
     return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
+  }
+
+  if (error instanceof SqlDecodeError) {
+    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
   }
 
   return Response.json({ error: error.message, code: "ERROR" }, { status: 400 });

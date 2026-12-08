@@ -252,42 +252,37 @@ const handleTail = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respons
 
     return createSseTailResponse(c.req.raw.signal, async (emit, signal) => {
       emit("ready", { durableStreamId: streamId, offset: startOffset });
+      let offset = startOffset;
 
-      const loop = async (offset: number): Promise<void> => {
-        if (signal.aborted) {
-          return;
-        }
-
+      while (!signal.aborted) {
+        // oxlint-disable-next-line no-await-in-loop -- SSE tail polls sequentially in a bounded long-lived loop
         const chunks = await readDurableChunks(deps.ctx.db, streamId, offset, 200);
         const lastChunk = chunks.at(-1);
 
         if (lastChunk !== undefined) {
+          offset = lastChunk.chunk_offset;
           emit("chunks", {
-            offset: lastChunk.chunk_offset,
+            offset,
             items: chunks.map((chunk) => ({
               offset: chunk.chunk_offset,
               text: chunk.chunk_text,
               createdAt: chunk.created_at,
             })),
           });
-
-          return loop(lastChunk.chunk_offset);
+          continue;
         }
 
+        // oxlint-disable-next-line no-await-in-loop -- SSE tail checks stream close state sequentially
         const current = await loadDurableStream(deps.ctx.db, streamId);
 
         if (current === null || current.status !== "open") {
           emit("eof", { durableStreamId: streamId, offset });
-
-          return;
+          break;
         }
 
+        // oxlint-disable-next-line no-await-in-loop -- SSE tail waits for new chunks without unbounded recursion
         await deps.waiters.wait(streamId, deps.longPollTimeoutMs, signal);
-
-        return loop(offset);
-      };
-
-      await loop(startOffset);
+      }
     });
   } catch (error) {
     return error instanceof Error
@@ -320,7 +315,7 @@ const handleClose = async (c: HttpRouteContext, deps: RouteDeps): Promise<Respon
       return c.json({
         durableStreamId: streamId,
         status: row.status,
-        backupKey: row.backup_key ?? null,
+        backupKey: row.backup_key,
         offset: row.latest_offset,
       });
     }

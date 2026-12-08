@@ -68,6 +68,17 @@ export const UpdateSubscriptionBodySchema = Schema.Struct({
 
 export const BoolQuerySchema = Schema.optional(Schema.Literals(["true", "false"]));
 
+export const WebhookSubscriptionListRowSchema = Schema.Struct({
+  id: Schema.String,
+  org_id: Schema.String,
+  actor_id: Schema.String,
+  endpoint: Schema.String,
+  event_types_json: Schema.String,
+  stream_id: NullableString,
+  enabled: Schema.Finite,
+  created_at: Schema.String,
+});
+
 export const WebhookSubscriptionRowSchema = Schema.Struct({
   id: Schema.String,
   org_id: Schema.String,
@@ -75,7 +86,7 @@ export const WebhookSubscriptionRowSchema = Schema.Struct({
   endpoint: Schema.String,
   event_types_json: Schema.String,
   stream_id: NullableString,
-  secret: Schema.optional(NullableString),
+  secret: NullableString,
   enabled: Schema.Finite,
   created_at: Schema.String,
 });

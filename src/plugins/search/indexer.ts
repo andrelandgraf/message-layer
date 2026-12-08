@@ -317,17 +317,26 @@ export const backfillExisting = async (ctx: PluginRuntimeContext): Promise<void>
   const actorRes = await ctx.service.db.query("SELECT id, org_id FROM actors");
   const actors = decodeSqlRows(OrgEntityRefRowSchema, actorRes.rows, "actors");
 
-  await Promise.all(actors.map(async (a) => indexActor(ctx, a.org_id, a.id)));
+  for (const a of actors) {
+    // oxlint-disable-next-line no-await-in-loop -- bound startup backfill DB fan-out on large databases
+    await indexActor(ctx, a.org_id, a.id);
+  }
 
   const channelRes = await ctx.service.db.query("SELECT id, org_id FROM channels");
   const channels = decodeSqlRows(OrgEntityRefRowSchema, channelRes.rows, "channels");
 
-  await Promise.all(channels.map(async (c) => indexChannelById(ctx, c.org_id, c.id)));
+  for (const c of channels) {
+    // oxlint-disable-next-line no-await-in-loop -- bound startup backfill DB fan-out on large databases
+    await indexChannelById(ctx, c.org_id, c.id);
+  }
 
   const threadRes = await ctx.service.db.query("SELECT id, org_id FROM threads");
   const threads = decodeSqlRows(OrgEntityRefRowSchema, threadRes.rows, "threads");
 
-  await Promise.all(threads.map(async (t) => indexThreadById(ctx, t.org_id, t.id)));
+  for (const t of threads) {
+    // oxlint-disable-next-line no-await-in-loop -- bound startup backfill DB fan-out on large databases
+    await indexThreadById(ctx, t.org_id, t.id);
+  }
 
   const msgRes = await ctx.service.db.query(
     "SELECT id, org_id, stream_id, stream_type, actor_id, stream_seq, created_at, redacted FROM messages",
@@ -335,22 +344,23 @@ export const backfillExisting = async (ctx: PluginRuntimeContext): Promise<void>
 
   const messages = decodeSqlRows(BackfillMessageRowSchema, msgRes.rows, "messages");
 
-  await Promise.all(
-    messages
-      .filter((m) => m.redacted !== 1)
-      .map(async (m) =>
-        indexMessage(ctx, {
-          type: "message.appended",
-          orgId: m.org_id,
-          streamId: m.stream_id,
-          streamSeq: m.stream_seq,
-          createdAt: m.created_at,
-          payload: {
-            messageId: m.id,
-            actorId: m.actor_id,
-            streamType: m.stream_type,
-          },
-        }),
-      ),
-  );
+  for (const m of messages) {
+    if (m.redacted === 1) {
+      continue;
+    }
+
+    // oxlint-disable-next-line no-await-in-loop -- bound startup backfill DB fan-out on large databases
+    await indexMessage(ctx, {
+      type: "message.appended",
+      orgId: m.org_id,
+      streamId: m.stream_id,
+      streamSeq: m.stream_seq,
+      createdAt: m.created_at,
+      payload: {
+        messageId: m.id,
+        actorId: m.actor_id,
+        streamType: m.stream_type,
+      },
+    });
+  }
 };

@@ -1,5 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
+import { Result, Schema } from "effect";
 import { Pool } from "pg";
+import { formatSchemaError } from "./core/schemas.js";
 import { CORE_SCHEMA_SQL } from "./db-schema.js";
 
 export type SqlValue = string | number | null;
@@ -7,6 +9,48 @@ export type SqlValue = string | number | null;
 export type SqlAdapter = "pglite" | "postgres";
 
 export type QueryResultRow = Record<string, SqlValue | boolean | undefined>;
+
+export class SqlDecodeError extends Error {
+  public readonly code = "SQL_DECODE";
+
+  public readonly label: string;
+
+  constructor(label: string, message: string) {
+    super(`invalid SQL row for ${label}: ${message}`);
+    this.name = "SqlDecodeError";
+    this.label = label;
+  }
+}
+
+export const decodeSqlRow = <A, I>(
+  schema: Schema.Codec<A, I>,
+  row: QueryResultRow,
+  label: string,
+): A => {
+  const decoded = Schema.decodeUnknownResult(schema)(row);
+
+  if (Result.isFailure(decoded)) {
+    throw new SqlDecodeError(label, formatSchemaError(decoded.failure));
+  }
+
+  return decoded.success;
+};
+
+export const decodeSqlRows = <A, I>(
+  schema: Schema.Codec<A, I>,
+  rows: readonly QueryResultRow[],
+  label: string,
+): A[] => rows.map((row) => decodeSqlRow(schema, row, label));
+
+export const decodeFirstSqlRow = <A, I>(
+  schema: Schema.Codec<A, I>,
+  rows: readonly QueryResultRow[],
+  label: string,
+): A | null => {
+  const first = rows.at(0);
+
+  return first === undefined ? null : decodeSqlRow(schema, first, label);
+};
 
 export type DbClient = {
   readonly query: (

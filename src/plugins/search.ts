@@ -34,11 +34,7 @@ export const searchPlugin = (_options?: Record<string, JsonValue>): ServerPlugin
       await backfillExisting(ctx);
 
       unsubscribeBus = ctx.bus.subscribe(async (event) => {
-        try {
-          await handleSearchBusEvent(ctx, event);
-        } catch {
-          // Derived index updates must never fail the core event bus.
-        }
+        await handleSearchBusEvent(ctx, event);
       });
 
       unregisterMemory = registerMemoryIndexProvider(async (event: MemoryIndexEvent) => {

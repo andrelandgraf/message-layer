@@ -54,7 +54,7 @@ export const DurableStreamRowSchema = Schema.Struct({
   latest_offset: Schema.Finite,
   status: StreamStatusSchema,
   metadata_json: Schema.String,
-  backup_key: Schema.optional(NullableString),
+  backup_key: NullableString,
   committed_message_id: NullableString,
   created_at: Schema.String,
   updated_at: Schema.String,
@@ -180,7 +180,7 @@ export const appendDurableChunksTx = async (
   ctx.db.tx(async (tx) => {
     const lockedRes = await tx.query(
       `SELECT id,org_id,actor_id,target_stream_id,target_stream_type,
-              content_type,status,latest_offset,committed_message_id,
+              content_type,status,latest_offset,backup_key,committed_message_id,
               metadata_json,created_at,updated_at,closed_at
          FROM durable_streams
         WHERE id=?
@@ -199,22 +199,21 @@ export const appendDurableChunksTx = async (
     }
 
     const baseOffset = locked.latest_offset;
+    const placeholders = input.chunks.map(() => "(?,?,?,?,?,?)").join(",");
 
-    await Promise.all(
-      input.chunks.map(async (chunk, index) => {
-        await tx.query(
-          `INSERT INTO durable_stream_chunks(id,stream_id,org_id,chunk_offset,chunk_text,created_at)
-           VALUES (?,?,?,?,?,?)`,
-          [
-            randomUUID().replaceAll("-", ""),
-            input.streamId,
-            input.orgId,
-            baseOffset + index + 1,
-            chunk.text,
-            input.now,
-          ],
-        );
-      }),
+    const values = input.chunks.flatMap((chunk, index) => [
+      randomUUID().replaceAll("-", ""),
+      input.streamId,
+      input.orgId,
+      baseOffset + index + 1,
+      chunk.text,
+      input.now,
+    ]);
+
+    await tx.query(
+      `INSERT INTO durable_stream_chunks(id,stream_id,org_id,chunk_offset,chunk_text,created_at)
+       VALUES ${placeholders}`,
+      values,
     );
 
     const nextOffset = baseOffset + input.chunks.length;

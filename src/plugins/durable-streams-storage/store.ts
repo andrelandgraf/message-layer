@@ -4,7 +4,7 @@ import type { PluginRuntimeContext } from "../../plugins.js";
 import type { StorageAdapter } from "../../storage.js";
 import { PermissionError, StreamTypeSchema, ValidationError } from "../../types.js";
 import type { Principal } from "../../types.js";
-import { StreamStatusSchema, hasDurableStreamCapability } from "../durable-streams/shared.js";
+import { StreamStatusSchema } from "../durable-streams/shared.js";
 import { decodeFirstSqlRow } from "../sql-decode.js";
 
 const NullableString = Schema.NullOr(Schema.String);
@@ -91,7 +91,7 @@ export const assertDssReadAccess = async (
     return;
   }
 
-  if (await hasDurableStreamCapability(principal, "durable_stream:read", ctx)) {
+  if (await ctx.service.checkGrant(principal.orgId, principal.actorId, "durable_stream:read")) {
     return;
   }
 
@@ -111,7 +111,7 @@ export const assertDssWriteAccess = async (
     return;
   }
 
-  if (await hasDurableStreamCapability(principal, "durable_stream:write", ctx)) {
+  if (await ctx.service.checkGrant(principal.orgId, principal.actorId, "durable_stream:write")) {
     return;
   }
 
@@ -131,22 +131,19 @@ export const readDssChunkRange = async (
     return [];
   }
 
-  const offsets = Array.from(
-    { length: input.endOffset - input.startOffset + 1 },
-    (_item, idx) => input.startOffset + idx,
-  );
+  const out: { readonly offset: number; readonly text: string }[] = [];
 
-  const fetched = await Promise.all(
-    offsets.map(async (offset) => {
-      const obj = await storage.get(dssChunkKey(input.orgId, input.streamId, offset));
+  // oxlint-disable-next-line anti-slop-martinfowler/loops -- sequential storage reads bound S3/adapter fan-out
+  for (let offset = input.startOffset; offset <= input.endOffset; offset += 1) {
+    // oxlint-disable-next-line no-await-in-loop -- bound storage adapter request concurrency for large chunk ranges
+    const obj = await storage.get(dssChunkKey(input.orgId, input.streamId, offset));
 
-      return obj === null ? null : { offset, text: obj.content.toString("utf8") };
-    }),
-  );
+    if (obj !== null) {
+      out.push({ offset, text: obj.content.toString("utf8") });
+    }
+  }
 
-  return fetched.filter(
-    (entry): entry is { readonly offset: number; readonly text: string } => entry !== null,
-  );
+  return out;
 };
 
 export const appendDssChunksTx = async (
@@ -184,17 +181,16 @@ export const appendDssChunksTx = async (
 
     const baseOffset = locked.chunk_count;
 
-    // Upload batch chunks concurrently while holding the row lock so readers never observe
-    // an updated chunk_count before the corresponding objects exist in storage.
-    await Promise.all(
-      encodedChunks.map(async (bytes, index) => {
-        await ctx.service.storage.put(
-          dssChunkKey(input.orgId, input.streamId, baseOffset + index + 1),
-          bytes,
-          { contentType: locked.content_type },
-        );
-      }),
-    );
+    // Write chunks sequentially while holding the row lock to bound storage fan-out and ensure
+    // readers never observe an updated chunk_count before objects exist in storage.
+    for (const [index, bytes] of encodedChunks.entries()) {
+      // oxlint-disable-next-line no-await-in-loop -- bound storage request concurrency per append batch
+      await ctx.service.storage.put(
+        dssChunkKey(input.orgId, input.streamId, baseOffset + index + 1),
+        bytes,
+        { contentType: locked.content_type },
+      );
+    }
 
     const nextOffset = baseOffset + encodedChunks.length;
     const totalBytes = locked.byte_count + addedBytes;

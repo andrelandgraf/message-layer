@@ -264,19 +264,18 @@ const handleTail = async (c: HttpRouteContext, deps: DssRouteDeps): Promise<Resp
 
     return createSseTailResponse(c.req.raw.signal, async (emit, signal) => {
       emit("ready", { durableStreamId: streamId, offset: startOffset });
+      let offset = startOffset;
 
-      const loop = async (offset: number): Promise<void> => {
-        if (signal.aborted) {
-          return;
-        }
-
+      while (!signal.aborted) {
+        // oxlint-disable-next-line no-await-in-loop -- SSE tail polls stream metadata sequentially
         const current = await loadDssStream(deps.ctx.db, streamId);
 
         if (current === null) {
-          return;
+          break;
         }
 
         if (offset < current.chunk_count) {
+          // oxlint-disable-next-line no-await-in-loop -- SSE tail reads storage chunks sequentially per batch
           const batch = await readDssChunkRange(deps.ctx.service.storage, {
             orgId: principal.orgId,
             streamId,
@@ -287,24 +286,20 @@ const handleTail = async (c: HttpRouteContext, deps: DssRouteDeps): Promise<Resp
           const lastChunk = batch.at(-1);
 
           if (lastChunk !== undefined) {
-            emit("chunks", { offset: lastChunk.offset, items: batch });
-
-            return loop(lastChunk.offset);
+            ({ offset } = lastChunk);
+            emit("chunks", { offset, items: batch });
+            continue;
           }
         }
 
         if (current.status !== "open") {
           emit("eof", { durableStreamId: streamId, offset });
-
-          return;
+          break;
         }
 
+        // oxlint-disable-next-line no-await-in-loop -- SSE tail waits for new chunks without unbounded recursion
         await deps.waiters.wait(streamId, deps.longPollTimeoutMs, signal);
-
-        return loop(offset);
-      };
-
-      await loop(startOffset);
+      }
     });
   } catch (error) {
     return error instanceof Error

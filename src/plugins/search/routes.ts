@@ -98,19 +98,28 @@ const filterVisibleScored = async (
   ctx: PluginRuntimeContext,
   principal: Principal,
   rows: readonly SearchDocumentRow[],
-  tokens: readonly string[],
+  options: { readonly tokens: readonly string[]; readonly maxResults?: number },
 ): Promise<ScoredDoc[]> => {
-  const candidates = rows.flatMap((row) => {
-    const ranked = scoreDoc(row, tokens);
+  const visible: ScoredDoc[] = [];
 
-    return ranked.score > 0 ? [ranked] : [];
-  });
+  for (const row of rows) {
+    const ranked = scoreDoc(row, options.tokens);
 
-  const visibilities = await Promise.all(
-    candidates.map(async (ranked) => isVisibleToPrincipal(ctx, principal, ranked.row)),
-  );
+    if (ranked.score <= 0) {
+      continue;
+    }
 
-  return candidates.filter((_, idx) => visibilities[idx] ?? false);
+    // oxlint-disable-next-line no-await-in-loop -- bound per-request authz queries and support early stop
+    if (await isVisibleToPrincipal(ctx, principal, row)) {
+      visible.push(ranked);
+
+      if (options.maxResults !== undefined && visible.length >= options.maxResults) {
+        break;
+      }
+    }
+  }
+
+  return visible;
 };
 
 const handleSearchRoute = async (
@@ -144,7 +153,10 @@ const handleSearchRoute = async (
 
   const parsed = decoded.success;
   const rows = await querySearchCandidates(ctx, principal.orgId, parsed);
-  const scored = await filterVisibleScored(ctx, principal, rows, tokenize(parsed.q));
+
+  const scored = await filterVisibleScored(ctx, principal, rows, {
+    tokens: tokenize(parsed.q),
+  });
 
   scored.sort((a, b) => b.score - a.score);
 
@@ -187,10 +199,15 @@ const handleSuggestRoute = async (
     [principal.orgId],
   );
 
+  const limit = parsed.limit ?? 8;
   const rows = decodeSqlRows(SearchDocumentRowSchema, res.rows, "search_documents");
-  const visible = await filterVisibleScored(ctx, principal, rows, tokenize(parsed.q));
 
-  const suggestions: SearchSuggestion[] = visible.slice(0, parsed.limit ?? 8).map(({ row }) => ({
+  const visible = await filterVisibleScored(ctx, principal, rows, {
+    tokens: tokenize(parsed.q),
+    maxResults: limit,
+  });
+
+  const suggestions: SearchSuggestion[] = visible.map(({ row }) => ({
     entityType: row.entity_type,
     entityId: row.entity_id,
     label: row.title,

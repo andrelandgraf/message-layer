@@ -155,21 +155,28 @@ export const ingestMessageAppended = async (
     .flatMap((rawText) => chunkIntoCandidates(normalizeText(rawText)))
     .filter((candidate) => !isFiller(candidate));
 
-  const newOrUpdated = await Promise.all(
-    candidates.map(async (canonical) =>
-      upsertCandidateUnit(ctx, {
-        orgId: event.orgId,
-        streamId,
-        resolved,
-        messageId,
-        actorId,
-        canonical,
-        now,
-      }),
-    ),
-  );
+  const newOrUpdated: MemoryUnit[] = [];
 
-  await Promise.all(newOrUpdated.map(async (unit) => notifyProviders({ kind: "upsert", unit })));
+  // oxlint-disable-next-line anti-slop-martinfowler/loops -- candidates can share content_hash and must upsert sequentially
+  for (const canonical of candidates) {
+    // oxlint-disable-next-line no-await-in-loop -- candidates in one message can hash identically and must upsert sequentially
+    const unit = await upsertCandidateUnit(ctx, {
+      orgId: event.orgId,
+      streamId,
+      resolved,
+      messageId,
+      actorId,
+      canonical,
+      now,
+    });
+
+    newOrUpdated.push(unit);
+  }
+
+  for (const unit of newOrUpdated) {
+    // oxlint-disable-next-line no-await-in-loop -- preserve deterministic provider notification ordering
+    await notifyProviders({ kind: "upsert", unit });
+  }
 };
 
 export const applyPromotion = async (

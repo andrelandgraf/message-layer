@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { SqlDecodeError } from "../../db.js";
 import type { SqlValue } from "../../db.js";
 import type { HttpRouteContext } from "../../http/app.js";
 import { parsePrincipalHeader } from "../../http/helpers.js";
@@ -13,7 +14,7 @@ import {
   CreateSubscriptionBodySchema,
   UpdateSubscriptionBodySchema,
   WebhookOwnerRowSchema,
-  WebhookSubscriptionRowSchema,
+  WebhookSubscriptionListRowSchema,
   decodeJsonStringOrThrow,
   decodeQueryOrThrow,
   parseEventTypes,
@@ -59,6 +60,10 @@ const errorResponse = (error: Error): Response => {
 
   if (error instanceof ValidationError) {
     return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
+  }
+
+  if (error instanceof SqlDecodeError) {
+    return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
   }
 
   return Response.json({ error: error.message, code: "ERROR" }, { status: 400 });
@@ -161,7 +166,7 @@ const handleListSubscriptions = async (
     sql += " ORDER BY created_at DESC";
 
     const res = await ctx.db.query(sql, params);
-    const rows = decodeSqlRows(WebhookSubscriptionRowSchema, res.rows, "webhook_subscriptions");
+    const rows = decodeSqlRows(WebhookSubscriptionListRowSchema, res.rows, "webhook_subscriptions");
 
     return c.json({
       subscriptions: rows.map((row) => ({
