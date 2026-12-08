@@ -1,8 +1,9 @@
 import type { IncomingMessage, Server as HttpServer } from "node:http";
 import type { Socket } from "node:net";
-import { Result, Schema } from "effect";
+import { Predicate, Result, Schema } from "effect";
 import { WebSocketServer } from "ws";
-import type { WebSocket } from "ws";
+import type { RawData, WebSocket } from "ws";
+import { NonNegativeIntSchema, formatSchemaError } from "./core/schemas.js";
 import type { EventBus } from "./event-bus.js";
 import { isWebSocketEventDeliverable } from "./event-support.js";
 import { parsePrincipalHeader } from "./http/helpers.js";
@@ -11,15 +12,15 @@ import { NotFoundError, PermissionError, StreamTypeSchema } from "./types.js";
 import type { DomainEvent, Principal, StreamType } from "./types.js";
 
 export type WebSocketServerHandle = {
-  wss: WebSocketServer;
-  close: () => Promise<void>;
+  readonly wss: WebSocketServer;
+  readonly close: () => Promise<void>;
 };
 
 const SubscribeMessageSchema = Schema.Struct({
   type: Schema.Literal("subscribe"),
   streamId: Schema.NonEmptyString,
   streamType: Schema.optional(StreamTypeSchema),
-  fromSeq: Schema.optional(Schema.Finite),
+  fromSeq: Schema.optional(NonNegativeIntSchema),
 });
 
 const UnsubscribeMessageSchema = Schema.Struct({
@@ -37,10 +38,51 @@ const ClientMessageSchema = Schema.Union([
   PingMessageSchema,
 ]);
 
+type SubscribeMessage = typeof SubscribeMessageSchema.Type;
+
 type Subscription = {
   readonly streamId: string;
   readonly streamType: StreamType;
   readonly unsubscribe: () => void;
+};
+
+type WsServerFrame =
+  | { readonly type: "welcome"; readonly actorId: string; readonly orgId: string }
+  | { readonly type: "pong" }
+  | { readonly type: "subscribed"; readonly streamId: string; readonly lastSeq: number }
+  | { readonly type: "unsubscribed"; readonly streamId: string }
+  | { readonly type: "event"; readonly event: DomainEvent }
+  | {
+      readonly type: "error";
+      readonly error: string;
+      readonly code?: string;
+      readonly streamId?: string;
+    };
+
+type SendFrame = (frame: WsServerFrame) => void;
+
+type ConnectionContext = {
+  readonly principal: Principal;
+  readonly service: MessageLayerService;
+  readonly bus: EventBus;
+  readonly subscriptions: Map<string, Subscription>;
+  readonly send: SendFrame;
+};
+
+const rawDataToString = (raw: RawData): string => {
+  if (Predicate.isString(raw)) {
+    return raw;
+  }
+
+  if (Buffer.isBuffer(raw)) {
+    return raw.toString("utf8");
+  }
+
+  if (Array.isArray(raw)) {
+    return Buffer.concat(raw).toString("utf8");
+  }
+
+  return Buffer.from(raw).toString("utf8");
 };
 
 const extractPrincipal = (req: IncomingMessage, url: URL): Principal | null => {
@@ -66,6 +108,172 @@ const inferStreamType = async (
   return dbResult.rows.length > 0 ? "channel" : "thread";
 };
 
+type LiveSubscriptionTarget = {
+  readonly streamId: string;
+  readonly streamType: StreamType;
+  readonly state: { lastSeq: number };
+};
+
+const deliverLiveEvent = async (
+  ctx: ConnectionContext,
+  target: LiveSubscriptionTarget,
+  event: DomainEvent,
+): Promise<void> => {
+  if (!isWebSocketEventDeliverable(event)) {
+    return;
+  }
+
+  if (event.streamSeq !== null && event.streamSeq <= target.state.lastSeq) {
+    return;
+  }
+
+  try {
+    await ctx.service.assertCanReadStream(ctx.principal, target.streamId, target.streamType);
+  } catch (error) {
+    const existing = ctx.subscriptions.get(target.streamId);
+
+    existing?.unsubscribe();
+    ctx.subscriptions.delete(target.streamId);
+
+    const message = error instanceof PermissionError ? error.message : "subscription revoked";
+
+    ctx.send({
+      type: "error",
+      error: message,
+      code: "PERMISSION_DENIED",
+      streamId: target.streamId,
+    });
+    ctx.send({ type: "unsubscribed", streamId: target.streamId });
+
+    return;
+  }
+
+  if (event.streamSeq !== null) {
+    target.state.lastSeq = event.streamSeq;
+  }
+
+  ctx.send({ type: "event", event });
+};
+
+const sendSubscribeError = (send: SendFrame, error: Error): void => {
+  if (error instanceof PermissionError) {
+    send({ type: "error", error: error.message, code: "PERMISSION_DENIED" });
+  } else if (error instanceof NotFoundError) {
+    send({ type: "error", error: error.message, code: "NOT_FOUND" });
+  } else {
+    send({ type: "error", error: error.message });
+  }
+};
+
+const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): Promise<void> => {
+  if (ctx.subscriptions.has(msg.streamId)) {
+    ctx.send({ type: "error", error: "already subscribed", streamId: msg.streamId });
+
+    return;
+  }
+
+  const fromSeq = msg.fromSeq ?? 0;
+
+  try {
+    const resolvedStreamType =
+      msg.streamType ?? (await inferStreamType(ctx.service, msg.streamId));
+
+    const replay = await ctx.service.subscribe(ctx.principal, msg.streamId, {
+      streamType: resolvedStreamType,
+      fromSeq,
+    });
+
+    const state = { lastSeq: fromSeq };
+
+    for (const event of replay) {
+      if (isWebSocketEventDeliverable(event)) {
+        ctx.send({ type: "event", event });
+
+        if (event.streamSeq !== null && event.streamSeq > state.lastSeq) {
+          state.lastSeq = event.streamSeq;
+        }
+      }
+    }
+
+    const target: LiveSubscriptionTarget = {
+      streamId: msg.streamId,
+      streamType: resolvedStreamType,
+      state,
+    };
+
+    const unsubscribe = ctx.bus.subscribe(
+      (event) => {
+        void deliverLiveEvent(ctx, target, event);
+      },
+      { orgId: ctx.principal.orgId, streamId: msg.streamId },
+    );
+
+    ctx.subscriptions.set(msg.streamId, {
+      streamId: msg.streamId,
+      streamType: resolvedStreamType,
+      unsubscribe,
+    });
+    ctx.send({ type: "subscribed", streamId: msg.streamId, lastSeq: state.lastSeq });
+  } catch (error) {
+    sendSubscribeError(ctx.send, error instanceof Error ? error : new Error("unexpected error"));
+  }
+};
+
+const parseClientFrame = (
+  raw: RawData,
+):
+  | { readonly ok: true; readonly msg: typeof ClientMessageSchema.Type }
+  | { readonly ok: false; readonly error: string } => {
+  let parsed: unknown = undefined;
+
+  try {
+    parsed = JSON.parse(rawDataToString(raw));
+  } catch {
+    return { ok: false, error: "invalid json" };
+  }
+
+  const decoded = Schema.decodeUnknownResult(ClientMessageSchema)(parsed);
+
+  if (Result.isFailure(decoded)) {
+    return { ok: false, error: `invalid frame: ${formatSchemaError(decoded.failure)}` };
+  }
+
+  return { ok: true, msg: decoded.success };
+};
+
+const handleIncomingMessage = async (ctx: ConnectionContext, raw: RawData): Promise<void> => {
+  const frame = parseClientFrame(raw);
+
+  if (!frame.ok) {
+    ctx.send({ type: "error", error: frame.error });
+
+    return;
+  }
+
+  const { msg } = frame;
+
+  if (msg.type === "ping") {
+    ctx.send({ type: "pong" });
+
+    return;
+  }
+
+  if (msg.type === "unsubscribe") {
+    const existing = ctx.subscriptions.get(msg.streamId);
+
+    if (existing !== undefined) {
+      existing.unsubscribe();
+      ctx.subscriptions.delete(msg.streamId);
+    }
+
+    ctx.send({ type: "unsubscribed", streamId: msg.streamId });
+
+    return;
+  }
+
+  await handleSubscribe(ctx, msg);
+};
+
 const handleConnection = (
   ws: WebSocket,
   principal: Principal,
@@ -82,157 +290,29 @@ const handleConnection = (
     subscriptions.clear();
   };
 
-  const safeSend = (payload: object) => {
+  const send: SendFrame = (frame) => {
     if (ws.readyState !== ws.OPEN) {
       return;
     }
 
     try {
-      ws.send(JSON.stringify(payload));
+      ws.send(JSON.stringify(frame));
     } catch {
-      // ignore transient send failures; the socket closes on its own
+      cleanup();
+      ws.close();
     }
   };
 
+  const ctx: ConnectionContext = { principal, service, bus, subscriptions, send };
+
   ws.on("message", (raw) => {
-    void (async () => {
-      const text = typeof raw === "string" ? raw : Buffer.from(raw as Buffer).toString("utf8");
-      const decoded = Schema.decodeResult(Schema.fromJsonString(ClientMessageSchema))(text);
-
-      if (Result.isFailure(decoded)) {
-        try {
-          JSON.parse(text);
-          safeSend({ type: "error", error: "unknown message type" });
-        } catch {
-          safeSend({ type: "error", error: "invalid json" });
-        }
-
-        return;
-      }
-
-      const msg = decoded.success;
-
-      try {
-        if (msg.type === "ping") {
-          safeSend({ type: "pong" });
-
-          return;
-        }
-
-        if (msg.type === "unsubscribe") {
-          const sub = subscriptions.get(msg.streamId);
-
-          if (sub !== undefined) {
-            sub.unsubscribe();
-            subscriptions.delete(msg.streamId);
-          }
-
-          safeSend({ type: "unsubscribed", streamId: msg.streamId });
-
-          return;
-        }
-
-        if (subscriptions.has(msg.streamId)) {
-          safeSend({ type: "error", error: "already subscribed", streamId: msg.streamId });
-
-          return;
-        }
-
-        const fromSeq = msg.fromSeq ?? 0;
-        const replay = await service.subscribe(principal, msg.streamId, {
-          streamType: msg.streamType,
-          fromSeq,
-        });
-        const resolvedStreamType: StreamType =
-          msg.streamType ?? (await inferStreamType(service, msg.streamId));
-
-        let lastSeq = fromSeq;
-
-        for (const event of replay) {
-          if (!isWebSocketEventDeliverable(event)) {
-            continue;
-          }
-
-          safeSend({ type: "event", event });
-
-          if (event.streamSeq !== null) {
-            lastSeq = Math.max(lastSeq, event.streamSeq);
-          }
-        }
-
-        let active = true;
-
-        const unsubscribe = bus.subscribe((event: DomainEvent) => {
-          if (!active) {
-            return;
-          }
-
-          void (async () => {
-            if (
-              !isWebSocketEventDeliverable(event) ||
-              event.streamId !== msg.streamId ||
-              event.orgId !== principal.orgId
-            ) {
-              return;
-            }
-
-            if (event.streamSeq !== null && event.streamSeq <= lastSeq) {
-              return;
-            }
-
-            try {
-              await service.assertCanReadStream(principal, msg.streamId, resolvedStreamType);
-            } catch (error) {
-              active = false;
-              unsubscribe();
-              subscriptions.delete(msg.streamId);
-
-              const message =
-                error instanceof PermissionError ? error.message : "subscription revoked";
-
-              safeSend({
-                type: "error",
-                error: message,
-                code: "PERMISSION_DENIED",
-                streamId: msg.streamId,
-              });
-              safeSend({ type: "unsubscribed", streamId: msg.streamId });
-
-              return;
-            }
-
-            if (event.streamSeq !== null) {
-              lastSeq = event.streamSeq;
-            }
-
-            safeSend({ type: "event", event });
-          })();
-        });
-
-        subscriptions.set(msg.streamId, {
-          streamId: msg.streamId,
-          streamType: resolvedStreamType,
-          unsubscribe,
-        });
-        safeSend({ type: "subscribed", streamId: msg.streamId, lastSeq });
-      } catch (error) {
-        if (error instanceof PermissionError) {
-          safeSend({ type: "error", error: error.message, code: "PERMISSION_DENIED" });
-        } else if (error instanceof NotFoundError) {
-          safeSend({ type: "error", error: error.message, code: "NOT_FOUND" });
-        } else if (error instanceof Error) {
-          safeSend({ type: "error", error: error.message });
-        } else {
-          safeSend({ type: "error", error: "unexpected error" });
-        }
-      }
-    })();
+    void handleIncomingMessage(ctx, raw);
   });
 
   ws.on("close", cleanup);
   ws.on("error", cleanup);
 
-  safeSend({ type: "welcome", actorId: principal.actorId, orgId: principal.orgId });
+  send({ type: "welcome", actorId: principal.actorId, orgId: principal.orgId });
 };
 
 export const attachWebSocketServer = (
@@ -276,13 +356,15 @@ export const attachWebSocketServer = (
         try {
           client.close(1000, "server closing");
         } catch {
-          // ignore close errors
+          // Socket may already be closing or closed.
         }
       }
 
       const { promise, resolve } = Promise.withResolvers<undefined>();
 
-      wss.close(() => resolve(undefined));
+      wss.close(() => {
+        resolve(undefined);
+      });
       await promise;
     },
   };

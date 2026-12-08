@@ -1,11 +1,5 @@
 import type { DomainEvent, EventType } from "./types.js";
 
-/**
- * Transport-level event support contract.
- *
- * Keep this map exhaustive: any newly added EventType must be explicitly
- * classified here (TypeScript enforces this via `satisfies`).
- */
 export const webhookEventSupport = {
   "channel.created": true,
   "thread.created": true,
@@ -33,10 +27,6 @@ export const webhookEventSupport = {
 
 export type WebSocketEventDeliveryMode = "stream-scoped" | "not-delivered";
 
-/**
- * WebSocket delivery is stream-subscription based, so only stream-scoped
- * events are routable. Org-level events remain available via HTTP/webhooks.
- */
 export const webSocketEventSupport = {
   "channel.created": "stream-scoped",
   "thread.created": "stream-scoped",
@@ -62,14 +52,12 @@ export const webSocketEventSupport = {
   "client.registered": "not-delivered",
 } as const satisfies Record<EventType, WebSocketEventDeliveryMode>;
 
-export function isWebhookSupportedEventType(eventType: EventType): boolean {
-  return webhookEventSupport[eventType];
-}
+export const isWebhookSupportedEventType = (eventType: EventType): boolean =>
+  webhookEventSupport[eventType];
 
-export function getWebSocketEventDeliveryMode(eventType: EventType): WebSocketEventDeliveryMode {
-  return webSocketEventSupport[eventType];
-}
+export const getWebSocketEventDeliveryMode = (
+  eventType: EventType,
+): WebSocketEventDeliveryMode => webSocketEventSupport[eventType];
 
-export function isWebSocketEventDeliverable(event: DomainEvent): boolean {
-  return getWebSocketEventDeliveryMode(event.type) === "stream-scoped" && event.streamId !== null;
-}
+export const isWebSocketEventDeliverable = (event: DomainEvent): boolean =>
+  getWebSocketEventDeliveryMode(event.type) === "stream-scoped" && event.streamId !== null;

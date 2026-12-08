@@ -21,7 +21,7 @@ jobs:
           node-version: "22"
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
-      - run: pnpm exec effect-tsgo oxlint --type-aware --deny-warnings src/core src/http src/http.ts src/server.ts src/server-runtime.ts src/agent-kernel/pi-driver.ts
+      - run: pnpm exec effect-tsgo oxlint --type-aware --deny-warnings src/core src/http src/http.ts src/server.ts src/server-runtime.ts src/sdk src/storage src/storage.ts src/config.ts src/event-bus.ts src/event-support.ts src/plugins.ts src/ws.ts src/index.ts src/service.ts src/types.ts src/db-schema.ts src/agent-kernel
       - run: pnpm run typecheck
       - run: pnpm run build
       - run: pnpm test

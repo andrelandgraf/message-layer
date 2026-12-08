@@ -1,21 +1,21 @@
-export interface KernelModelInfo {
+export type KernelModelInfo = {
   readonly provider: string;
   readonly id: string;
   readonly name?: string;
-}
+};
 
-export interface KernelPrincipal {
-  actorId: string;
-  orgId: string;
-  scopes: string[];
-  provider: string;
-}
+export type KernelPrincipal = {
+  readonly actorId: string;
+  readonly orgId: string;
+  readonly scopes: readonly string[];
+  readonly provider: string;
+};
 
-export interface ToolCallGateEvent {
+export type ToolCallGateEvent = {
   readonly toolName: string;
   readonly toolCallId: string;
   readonly args: unknown;
-}
+};
 
 export type ToolCallGateResult = { readonly block: true; readonly reason: string } | undefined;
 
@@ -37,61 +37,60 @@ export type KernelSessionEvent =
       readonly isError: boolean;
     };
 
-export interface AgentSessionHandle {
+export type AvailableModelInfo = {
+  readonly provider: string;
+  readonly id: string;
+  readonly name: string;
+};
+
+export type AgentSessionHandle = {
   readonly sessionId: string | undefined;
   readonly model: KernelModelInfo | undefined;
-  subscribe(listener: (event: KernelSessionEvent) => void): () => void;
-  prompt(text: string): Promise<void>;
-  steer(text: string): Promise<void>;
-  followUp(text: string): Promise<void>;
-  abort(): Promise<void>;
-  setModelById(modelIdOrPattern: string): Promise<boolean>;
-  cycleModel(): Promise<string | undefined>;
-  availableModels(): Promise<Array<{ provider: string; id: string; name: string }>>;
-  dispose(): void;
-}
+  readonly subscribe: (listener: (event: KernelSessionEvent) => void) => () => void;
+  readonly prompt: (text: string) => Promise<void>;
+  readonly steer: (text: string) => Promise<void>;
+  readonly followUp: (text: string) => Promise<void>;
+  readonly abort: () => Promise<void>;
+  readonly setModelById: (modelIdOrPattern: string) => Promise<boolean>;
+  readonly cycleModel: () => Promise<string | undefined>;
+  readonly availableModels: () => Promise<AvailableModelInfo[]>;
+  readonly dispose: () => void;
+};
 
-export interface AgentSessionDriver {
-  createSession(options: {
+export type AgentSessionDriver = {
+  readonly createSession: (options: {
     readonly cwd: string;
     readonly model?: KernelModelInfo;
     readonly onToolCall: (event: ToolCallGateEvent) => Promise<ToolCallGateResult>;
-  }): Promise<AgentSessionHandle>;
-}
+  }) => Promise<AgentSessionHandle>;
+};
 
-export interface KernelConfig {
-  /** Base URL of the message-layer HTTP server */
-  baseUrl: string;
-  /** Principal for the agent actor */
-  agentPrincipal: KernelPrincipal;
-  /** Principal with grant:create scope used to resolve permission requests */
-  adminPrincipal: KernelPrincipal;
-  /** The message-layer stream (channel or thread) the agent writes into */
-  streamId: string;
-  streamType: "channel" | "thread";
-  /** Model to start with; undefined lets the driver pick from available models */
-  model?: KernelModelInfo;
-  /** Working directory for coding tools (defaults to process.cwd()) */
-  cwd?: string;
-  /** Optional custom session driver (defaults to lazy-loaded `@mariozechner/pi-coding-agent`) */
-  sessionDriver?: AgentSessionDriver;
-}
+export type KernelConfig = {
+  readonly baseUrl: string;
+  readonly agentPrincipal: KernelPrincipal;
+  /** Admin principal used to approve tool-call requests (must hold `grant:create`). */
+  readonly adminPrincipal: KernelPrincipal;
+  readonly streamId: string;
+  readonly streamType: "channel" | "thread";
+  readonly model?: KernelModelInfo;
+  readonly cwd?: string;
+  readonly sessionDriver?: AgentSessionDriver;
+};
 
-export interface PendingApproval {
-  requestId: string;
-  toolName: string;
-  toolCallId: string;
-  args: unknown;
-  requestedAt: string;
-  /** Resolve/reject the suspended tool execution */
-  resolve: (approved: boolean) => void;
-}
+export type PendingApproval = {
+  readonly requestId: string;
+  readonly toolName: string;
+  readonly toolCallId: string;
+  readonly args: unknown;
+  readonly requestedAt: string;
+  readonly resolve: (approved: boolean) => void;
+};
 
 export type KernelStatus = "idle" | "running" | "waiting_approval" | "disposed";
 
-export interface KernelState {
-  status: KernelStatus;
-  model: KernelModelInfo | undefined;
-  pendingApprovals: PendingApproval[];
-  sessionId: string | undefined;
-}
+export type KernelState = {
+  readonly status: KernelStatus;
+  readonly model: KernelModelInfo | undefined;
+  readonly pendingApprovals: PendingApproval[];
+  readonly sessionId: string | undefined;
+};

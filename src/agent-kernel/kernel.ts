@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { MessageLayerApiClient, type MessagePart } from "./api-client.js";
+import { Predicate, Result, Schema } from "effect";
+import { MessageLayerApiClient } from "./api-client.js";
+import type { MessagePart } from "./api-client.js";
 import { createPiSessionDriver } from "./pi-driver.js";
 import type {
   AgentSessionHandle,
+  AvailableModelInfo,
   KernelConfig,
   KernelSessionEvent,
   KernelState,
@@ -12,58 +15,98 @@ import type {
   ToolCallGateResult,
 } from "./types.js";
 
-function formatToolResultContent(result: unknown): string {
-  if (typeof result === "string") return result;
+const ToolCallBlockSchema = Schema.Struct({
+  type: Schema.Literal("toolCall"),
+  toolCallId: Schema.NonEmptyString,
+  toolName: Schema.NonEmptyString,
+  input: Schema.optional(Schema.Unknown),
+});
+
+const AssistantMessageSchema = Schema.Struct({
+  timestamp: Schema.optional(Schema.Finite),
+  content: Schema.Array(Schema.Unknown).pipe(Schema.optional),
+});
+
+type MessageUpdateEvent = Extract<KernelSessionEvent, { type: "message_update" }>;
+
+type ToolExecutionEndEvent = Extract<KernelSessionEvent, { type: "tool_execution_end" }>;
+
+const formatToolResultContent = (event: ToolExecutionEndEvent): string => {
+  const { result } = event;
+
+  if (Predicate.isString(result)) {
+    return result;
+  }
+
   if (Array.isArray(result)) {
     return result
-      .map((item: unknown) =>
-        typeof item === "object" && item !== null && "text" in item
-          ? String((item as { text: unknown }).text)
-          : "[binary]",
-      )
+      .map((item) => (Predicate.isObject(item) && "text" in item ? String(item.text) : "[binary]"))
       .join("\n");
   }
-  return JSON.stringify(result);
-}
 
-function extractMessageToolCalls(message: unknown): MessagePart[] {
-  const parts: MessagePart[] = [];
-  const content =
-    typeof message === "object" && message !== null && "content" in message
-      ? (message as { content?: unknown[] }).content ?? []
-      : [];
-  for (const item of content) {
-    const block = item as { type?: string; toolCallId?: string; toolName?: string; input?: unknown };
-    if (block.type === "toolCall" && block.toolCallId && block.toolName) {
-      parts.push({
-        type: "tool_call",
-        payload: { toolCallId: block.toolCallId, toolName: block.toolName, args: block.input },
-      });
-    }
+  return JSON.stringify(result);
+};
+
+const extractMessageToolCalls = (event: MessageUpdateEvent): MessagePart[] => {
+  const decodedMsg = Schema.decodeUnknownResult(AssistantMessageSchema)(event.message);
+
+  if (Result.isFailure(decodedMsg) || decodedMsg.success.content === undefined) {
+    return [];
   }
-  return parts;
-}
+
+  return decodedMsg.success.content.flatMap((item): MessagePart[] => {
+    const block = Schema.decodeUnknownResult(ToolCallBlockSchema)(item);
+
+    if (Result.isFailure(block)) {
+      return [];
+    }
+
+    return [
+      {
+        type: "tool_call",
+        payload: {
+          toolCallId: block.success.toolCallId,
+          toolName: block.success.toolName,
+          args: block.success.input,
+        },
+      },
+    ];
+  });
+};
+
+const MessageTimestampSchema = Schema.Struct({
+  timestamp: Schema.Finite,
+});
+
+const extractMessageKey = (event: MessageUpdateEvent): string => {
+  const decoded = Schema.decodeUnknownResult(MessageTimestampSchema)(event.message);
+  const timestamp = Result.isSuccess(decoded) ? decoded.success.timestamp : undefined;
+
+  return String(timestamp ?? randomUUID());
+};
 
 export class AgentKernel {
+  private readonly config: KernelConfig;
   private session: AgentSessionHandle | undefined;
   private readonly client: MessageLayerApiClient;
   private readonly adminClient: MessageLayerApiClient;
 
-  private _status: KernelStatus = "idle";
-  private _pendingApprovals: PendingApproval[] = [];
-  private _unsubscribe: (() => void) | undefined;
-  private readonly _textAccumulator = new Map<string, string>();
+  private currentStatus: KernelStatus = "idle";
+  private pendingApprovalsList: PendingApproval[] = [];
+  private unsubscribeSession: (() => void) | undefined;
+  private readonly textAccumulator = new Map<string, string>();
 
-  constructor(private readonly config: KernelConfig) {
+  constructor(config: KernelConfig) {
+    this.config = config;
     this.client = new MessageLayerApiClient(config.baseUrl, config.agentPrincipal);
     this.adminClient = new MessageLayerApiClient(config.baseUrl, config.adminPrincipal);
   }
 
   get state(): KernelState {
     return {
-      status: this._status,
+      status: this.currentStatus,
       model: this.session?.model,
-      pendingApprovals: [...this._pendingApprovals],
+      pendingApprovals: [...this.pendingApprovalsList],
       sessionId: this.session?.sessionId,
     };
   }
@@ -71,91 +114,99 @@ export class AgentKernel {
   async init(): Promise<void> {
     const driver = this.config.sessionDriver ?? createPiSessionDriver();
     const cwd = this.config.cwd ?? process.cwd();
+
     const session = await driver.createSession({
       cwd,
       model: this.config.model,
-      onToolCall: (event) => this.gateToolCall(event),
+      onToolCall: async (event) => this.gateToolCall(event),
     });
+
     this.session = session;
-    this._unsubscribe = session.subscribe((event) => {
+    this.unsubscribeSession = session.subscribe((event) => {
       void this.handleSessionEvent(event);
     });
-    this._status = "idle";
+    this.currentStatus = "idle";
   }
 
   private async gateToolCall(event: ToolCallGateEvent): Promise<ToolCallGateResult> {
     const { toolName, toolCallId, args } = event;
     const capability = `tool:execute:${toolName}`;
+
     if (await this.checkToolGrant(capability)) {
       return undefined;
     }
 
     const requestId = await this.requestToolPermission(toolName);
+
     await this.appendParts(
       [{ type: "approval_request", payload: { requestId, toolName, toolCallId, args } }],
       `approval-req-${requestId}`,
     );
 
-    const approved = await this.waitForApproval(requestId, toolName, toolCallId, args);
+    const approved = await this.waitForApproval(requestId, event);
+
     await this.appendParts(
       [{ type: "approval_response", payload: { requestId, approved } }],
       `approval-resp-${requestId}`,
     );
+
     if (!approved) {
       return { block: true, reason: `Tool '${toolName}' was denied by user` };
     }
+
     return undefined;
   }
 
   private async handleSessionEvent(event: KernelSessionEvent): Promise<void> {
     switch (event.type) {
       case "agent_start":
-      case "turn_start":
-        this._status = "running";
+      case "turn_start": {
+        this.currentStatus = "running";
         break;
+      }
+
       case "agent_end":
-      case "turn_end":
-        if (this._pendingApprovals.length === 0) {
-          this._status = "idle";
+      case "turn_end": {
+        if (this.pendingApprovalsList.length === 0) {
+          this.currentStatus = "idle";
         }
+
         break;
-      case "message_update":
+      }
+
+      case "message_update": {
         await this.onMessageUpdate(event);
         break;
-      case "tool_execution_end":
+      }
+
+      case "tool_execution_end": {
         await this.onToolExecutionEnd(event);
         break;
+      }
     }
   }
 
-  private messageKey(message: unknown): string {
-    const timestamp =
-      typeof message === "object" && message !== null && "timestamp" in message
-        ? (message as { timestamp?: number }).timestamp
-        : undefined;
-    return String(timestamp ?? randomUUID());
-  }
-
-  private async onMessageUpdate(
-    event: Extract<KernelSessionEvent, { type: "message_update" }>,
-  ): Promise<void> {
+  private async onMessageUpdate(event: MessageUpdateEvent): Promise<void> {
     const assistantEvent = event.assistantMessageEvent;
+
     if (assistantEvent.type === "text_delta" && "delta" in assistantEvent) {
-      const key = this.messageKey(event.message);
-      this._textAccumulator.set(key, (this._textAccumulator.get(key) ?? "") + assistantEvent.delta);
+      const key = extractMessageKey(event);
+
+      this.textAccumulator.set(key, (this.textAccumulator.get(key) ?? "") + assistantEvent.delta);
+
       return;
     }
 
     if (assistantEvent.type === "done" || assistantEvent.type === "error") {
-      const key = this.messageKey(event.message);
-      const accumulatedText = this._textAccumulator.get(key) ?? "";
-      this._textAccumulator.delete(key);
+      const key = extractMessageKey(event);
+      const accumulatedText = this.textAccumulator.get(key) ?? "";
 
-      const parts: MessagePart[] = [];
-      if (accumulatedText) {
-        parts.push({ type: "text", payload: { text: accumulatedText } });
-      }
-      parts.push(...extractMessageToolCalls(event.message));
+      this.textAccumulator.delete(key);
+
+      const textParts: MessagePart[] =
+        accumulatedText.length > 0 ? [{ type: "text", payload: { text: accumulatedText } }] : [];
+
+      const parts: MessagePart[] = [...textParts, ...extractMessageToolCalls(event)];
 
       if (parts.length > 0) {
         await this.appendParts(parts, `msg-${key}`);
@@ -163,10 +214,9 @@ export class AgentKernel {
     }
   }
 
-  private async onToolExecutionEnd(
-    event: Extract<KernelSessionEvent, { type: "tool_execution_end" }>,
-  ): Promise<void> {
-    const content = formatToolResultContent(event.result);
+  private async onToolExecutionEnd(event: ToolExecutionEndEvent): Promise<void> {
+    const content = formatToolResultContent(event);
+
     await this.appendParts(
       [
         {
@@ -200,6 +250,7 @@ export class AgentKernel {
     if (this.config.agentPrincipal.scopes.includes(capability)) {
       return true;
     }
+
     return this.adminClient.hasGrant(this.config.agentPrincipal.actorId, capability);
   }
 
@@ -209,35 +260,38 @@ export class AgentKernel {
       resourceType: "tool",
       resourceId: toolName,
     });
+
     return result.requestId;
   }
 
-  private waitForApproval(
-    requestId: string,
-    toolName: string,
-    toolCallId: string,
-    args: unknown,
-  ): Promise<boolean> {
-    this._status = "waiting_approval";
-    return new Promise<boolean>((resolve) => {
-      this._pendingApprovals.push({
-        requestId,
-        toolName,
-        toolCallId,
-        args,
-        requestedAt: new Date().toISOString(),
-        resolve,
-      });
+  private async waitForApproval(requestId: string, event: ToolCallGateEvent): Promise<boolean> {
+    this.currentStatus = "waiting_approval";
+
+    const { promise, resolve } = Promise.withResolvers<boolean>();
+
+    this.pendingApprovalsList.push({
+      requestId,
+      toolName: event.toolName,
+      toolCallId: event.toolCallId,
+      args: event.args,
+      requestedAt: new Date().toISOString(),
+      resolve,
     });
+
+    return promise;
   }
 
   private requireSession(): AgentSessionHandle {
-    if (!this.session) throw new Error("kernel not initialised; call init() first");
+    if (this.session === undefined) {
+      throw new Error("kernel not initialised; call init() first");
+    }
+
     return this.session;
   }
 
   async prompt(text: string): Promise<void> {
     const session = this.requireSession();
+
     await this.appendParts([{ type: "text", payload: { text } }], `human-${Date.now()}`);
     await session.prompt(text);
   }
@@ -252,7 +306,7 @@ export class AgentKernel {
 
   async abort(): Promise<void> {
     await this.session?.abort();
-    this._status = "idle";
+    this.currentStatus = "idle";
   }
 
   async approve(requestId: string, notes = ""): Promise<void> {
@@ -268,13 +322,19 @@ export class AgentKernel {
     approved: boolean,
     notes: string,
   ): Promise<void> {
-    const idx = this._pendingApprovals.findIndex((a) => a.requestId === requestId);
-    if (idx === -1) throw new Error(`no pending approval for requestId=${requestId}`);
-    const [approval] = this._pendingApprovals.splice(idx, 1);
+    const idx = this.pendingApprovalsList.findIndex((a) => a.requestId === requestId);
+
+    if (idx === -1) {
+      throw new Error(`no pending approval for requestId=${requestId}`);
+    }
+
+    const [approval] = this.pendingApprovalsList.splice(idx, 1);
+
     await this.adminClient.resolvePermissionRequest(requestId, approved, notes);
     approval?.resolve(approved);
-    if (this._pendingApprovals.length === 0 && this._status === "waiting_approval") {
-      this._status = "running";
+
+    if (this.pendingApprovalsList.length === 0 && this.currentStatus === "waiting_approval") {
+      this.currentStatus = "running";
     }
   }
 
@@ -286,29 +346,31 @@ export class AgentKernel {
     return this.requireSession().cycleModel();
   }
 
-  async availableModels(): Promise<Array<{ provider: string; id: string; name: string }>> {
+  async availableModels(): Promise<AvailableModelInfo[]> {
     return this.requireSession().availableModels();
   }
 
-  onOutput(cb: (text: string) => void): () => void {
+  onOutput(listener: (text: string) => void): () => void {
     return this.requireSession().subscribe((event) => {
       if (
         event.type === "message_update" &&
         event.assistantMessageEvent.type === "text_delta" &&
         "delta" in event.assistantMessageEvent
       ) {
-        cb(event.assistantMessageEvent.delta);
+        listener(event.assistantMessageEvent.delta);
       }
     });
   }
 
   dispose(): void {
-    this._unsubscribe?.();
+    this.unsubscribeSession?.();
     this.session?.dispose();
-    this._status = "disposed";
-    for (const approval of this._pendingApprovals) {
+    this.currentStatus = "disposed";
+
+    for (const approval of this.pendingApprovalsList) {
       approval.resolve(false);
     }
-    this._pendingApprovals = [];
+
+    this.pendingApprovalsList = [];
   }
 }

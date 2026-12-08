@@ -1,50 +1,88 @@
 import type { DomainEvent, EventType } from "./types.js";
 
-export type EventListener = (event: DomainEvent) => unknown;
-
-export interface EventBus {
-  publish(event: DomainEvent): void;
-  subscribe(listener: EventListener, filter?: EventBusFilter): () => void;
-}
+export type EventListener = (event: DomainEvent) => void | Promise<void>;
 
 export type EventBusFilter = {
-  orgId?: string;
-  streamId?: string | null;
-  types?: ReadonlyArray<EventType>;
+  readonly orgId?: string;
+  readonly streamId?: string | null;
+  readonly types?: readonly EventType[];
+};
+
+export type EventBus = {
+  readonly publish: (event: DomainEvent) => void;
+  readonly subscribe: (listener: EventListener, filter?: EventBusFilter) => () => void;
+};
+
+const matchesFilter = (filter: EventBusFilter | undefined, event: DomainEvent): boolean => {
+  if (filter === undefined) {
+    return true;
+  }
+
+  if (filter.orgId !== undefined && filter.orgId.length > 0 && filter.orgId !== event.orgId) {
+    return false;
+  }
+
+  if (filter.streamId !== undefined && filter.streamId !== event.streamId) {
+    return false;
+  }
+
+  if (filter.types !== undefined && !filter.types.includes(event.type)) {
+    return false;
+  }
+
+  return true;
 };
 
 /**
- * Small in-process fan-out for domain events.
- *
- * The bus is intentionally non-blocking for publishers: listener errors are
- * caught and forwarded to an optional logger so that a broken plugin can
- * never corrupt a core transaction or break a request that already
- * committed its SQL work.
+ * In-process pub/sub bus. Listener errors are isolated and logged so a misbehaving
+ * subscriber (e.g. a plugin hook) never disrupts domain mutations or other listeners.
  */
 export class InProcessEventBus implements EventBus {
-  private listeners = new Set<{ fn: EventListener; filter: EventBusFilter | undefined }>();
+  private readonly listeners = new Set<{
+    readonly fn: EventListener;
+    readonly filter: EventBusFilter | undefined;
+  }>();
+  private readonly logger: (message: string) => void;
 
-  constructor(private readonly logger: (message: string) => void = () => {}) {}
+  constructor(logger: (message: string) => void = () => undefined) {
+    this.logger = logger;
+  }
+
+  private async runAsyncListener(promise: Promise<void>): Promise<void> {
+    try {
+      await promise;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+
+      this.logger(`[event-bus] listener error: ${msg}`);
+    }
+  }
 
   publish(event: DomainEvent): void {
     for (const entry of this.listeners) {
-      if (!matches(entry.filter, event)) continue;
+      if (!matchesFilter(entry.filter, event)) {
+        continue;
+      }
+
       try {
         const out = entry.fn(event);
-        if (out && typeof (out as Promise<unknown>).catch === "function") {
-          (out as Promise<unknown>).catch((error) => {
-            this.logger(`[event-bus] listener error: ${(error as Error).message}`);
-          });
+
+        if (out instanceof Promise) {
+          void this.runAsyncListener(out);
         }
       } catch (error) {
-        this.logger(`[event-bus] listener error: ${(error as Error).message}`);
+        const msg = error instanceof Error ? error.message : String(error);
+
+        this.logger(`[event-bus] listener error: ${msg}`);
       }
     }
   }
 
   subscribe(listener: EventListener, filter?: EventBusFilter): () => void {
     const entry = { fn: listener, filter };
+
     this.listeners.add(entry);
+
     return () => {
       this.listeners.delete(entry);
     };
@@ -53,12 +91,4 @@ export class InProcessEventBus implements EventBus {
   listenerCount(): number {
     return this.listeners.size;
   }
-}
-
-function matches(filter: EventBusFilter | undefined, event: DomainEvent): boolean {
-  if (!filter) return true;
-  if (filter.orgId && filter.orgId !== event.orgId) return false;
-  if (filter.streamId !== undefined && filter.streamId !== event.streamId) return false;
-  if (filter.types && !filter.types.includes(event.type)) return false;
-  return true;
 }
