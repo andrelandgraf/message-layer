@@ -31,7 +31,7 @@ export default defineConfig({
       { label: "Plugins", path: "/plugins" },
     ],
     actions: [
-      { label: "GitHub", href: "https://github.com/andrelandgraf/message-layer" },
+      { label: "GitHub", href: "https://github.com/neon-solutions/message-layer" },
     ],
   },
   markdown: {
@@ -53,7 +53,7 @@ export default defineConfig({
     structuredData: true,
   },
   github: {
-    owner: "andrelandgraf",
+    owner: "neon-solutions",
     repo: "message-layer",
     branch: "main",
     dir: "website",
