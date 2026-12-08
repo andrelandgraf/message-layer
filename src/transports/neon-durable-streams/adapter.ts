@@ -17,7 +17,11 @@ import type { MessageLayer } from "../../core/facade.js";
 import type { Principal } from "../../core/schemas.js";
 import type { EventBus } from "../../event-bus.js";
 import { parsePrincipalHeader } from "../../http/helpers.js";
-import { DurableStreamTransportError, toTransportErrorMessage } from "./errors.js";
+import {
+  DurableStreamTransportError,
+  formatErrorDetail,
+  toTransportErrorMessage,
+} from "./errors.js";
 import { INTERNAL_MIRROR_SUBJECT, createStreamMirrorer } from "./mirror.js";
 import { normalizeBasePath, parseDurableStreamPath } from "./protocol.js";
 
@@ -211,7 +215,7 @@ export const createNeonDurableStreamsTransport = (
   const logger = options.logger ?? console.error;
 
   const defaultOnError: ServerOptions["onError"] = (error) => {
-    logger(`[neon-durable-streams] ${toTransportErrorMessage(error)}`);
+    logger(`[neon-durable-streams] ${formatErrorDetail(error)}`);
   };
 
   const server: DurableStreamsServer = createDurableStreams({
@@ -233,13 +237,16 @@ export const createNeonDurableStreamsTransport = (
     server,
     internalRequests,
     basePath,
-    logger,
-    reportError:
-      options.onError === undefined
-        ? undefined
-        : (error) => {
-            options.onError?.(error);
-          },
+    onFailure: (error) => {
+      if (options.onError !== undefined) {
+        logger(error.message);
+        options.onError(error);
+
+        return;
+      }
+
+      logger(formatErrorDetail(error));
+    },
   });
 
   const unsubscribe =

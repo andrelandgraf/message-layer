@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { DurableStreamsServer } from "@neon/durable-streams";
 import { Duration, Effect, Layer, ManagedRuntime, Option, Predicate, Schedule, Schema } from "effect";
 import type { DomainEvent } from "../../core/types.js";
-import { toTransportErrorMessage } from "./errors.js";
+import { toTransportErrorMessage, truncateErrorBody } from "./errors.js";
 import { resolveMirrorActions, toDurableStreamPath } from "./protocol.js";
 import type { MirrorAction } from "./protocol.js";
 
@@ -13,7 +13,6 @@ const DEFAULT_RETRY_BASE_DELAY_MS = 100;
 const DEFAULT_RETRY_MAX_DELAY_MS = 5000;
 const DEFAULT_RETRY_WINDOW_MS = 30_000;
 const DEFAULT_MAX_PRODUCER_CURSORS = 4096;
-const MAX_ERROR_BODY_LENGTH = 256;
 
 class RetryableMirrorError extends Schema.TaggedError<
   RetryableMirrorError,
@@ -41,8 +40,7 @@ type MirrorDependencies = {
   readonly server: DurableStreamsServer;
   readonly internalRequests: WeakMap<Request, string>;
   readonly basePath: string;
-  readonly logger: (message: string) => void;
-  readonly reportError?: (error: Error) => void;
+  readonly onFailure: (error: Error) => void;
   readonly maxRetries?: number;
   readonly retryBaseDelayMs?: number;
   readonly retryMaxDelayMs?: number;
@@ -74,11 +72,7 @@ type MirrorResponseSummary = {
 };
 
 const reportFailure = (deps: MirrorDependencies, message: string, cause?: unknown): void => {
-  deps.logger(message);
-
-  if (deps.reportError !== undefined) {
-    deps.reportError(new Error(message, cause === undefined ? undefined : { cause }));
-  }
+  deps.onFailure(new Error(message, cause === undefined ? undefined : { cause }));
 };
 
 const formatUnexpectedStatus = (
@@ -87,12 +81,7 @@ const formatUnexpectedStatus = (
   status: number,
   body: string,
 ): string => {
-  const trimmed = body.trim();
-
-  const detail =
-    trimmed.length <= MAX_ERROR_BODY_LENGTH
-      ? trimmed
-      : `${trimmed.slice(0, MAX_ERROR_BODY_LENGTH)}...`;
+  const detail = truncateErrorBody(body);
 
   return detail.length > 0
     ? `[neon-durable-streams] ${operation} ${streamPath} returned unexpected status ${status}: ${detail}`
@@ -235,6 +224,13 @@ const runMirrorOperationEffect = (input: MirrorOperationInput): Effect.Effect<vo
       schedule: buildRetrySchedule(input.deps),
       while: Predicate.isTagged("RetryableMirrorError"),
     }),
+    // Close the span before swallowing the error so permanently dropped events record a failed span.
+    Effect.withSpan(`neon_durable_streams.mirror_${input.operation}`, {
+      attributes: {
+        stream_id: input.target.streamId,
+        event_type: input.event.type,
+      },
+    }),
     Effect.catchTags({
       PermanentMirrorError: (err) =>
         Effect.sync(() => {
@@ -246,12 +242,6 @@ const runMirrorOperationEffect = (input: MirrorOperationInput): Effect.Effect<vo
           input.onFailure?.();
           reportFailure(input.deps, err.message, err.cause);
         }),
-    }),
-    Effect.withSpan(`neon_durable_streams.mirror_${input.operation}`, {
-      attributes: {
-        stream_id: input.target.streamId,
-        event_type: input.event.type,
-      },
     }),
   );
 

@@ -6,6 +6,7 @@ import {
   DurableStreamTransportError,
   InvalidDurableStreamIdError,
   toTransportErrorMessage,
+  truncateErrorBody,
 } from "./errors.js";
 import {
   decodeDomainEventFrames,
@@ -120,8 +121,13 @@ const dispatchStatus = <A, E>(
   return status === 404 ? handlers.onNotFound() : handlers.onError();
 };
 
-const formatAccessDeniedMessage = (operation: string, status: number, body: string): string =>
-  body.length > 0 ? `${operation} denied (${status}): ${body}` : `${operation} denied (${status})`;
+const formatAccessDeniedMessage = (operation: string, status: number, body: string): string => {
+  const detail = truncateErrorBody(body);
+
+  return detail.length > 0
+    ? `${operation} denied (${status}): ${detail}`
+    : `${operation} denied (${status})`;
+};
 
 const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
   runtime: ClientRuntime,
@@ -169,19 +175,22 @@ const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
           message: formatAccessDeniedMessage("readEvents", response.status, response.body),
         }),
       ),
-    onNotFound: () =>
-      Effect.fail(
+    onNotFound: () => {
+      const detail = truncateErrorBody(response.body);
+
+      return Effect.fail(
         DurableStreamNotFoundError.make({
           streamId,
-          message: response.body.length > 0 ? response.body : `stream "${streamId}" not found`,
+          message: detail.length > 0 ? detail : `stream "${streamId}" not found`,
         }),
-      ),
+      );
+    },
     onError: () =>
       Effect.fail(
         DurableStreamTransportError.make({
           operation: "readEvents",
           status: response.status,
-          message: `readEvents failed (${response.status}): ${response.body}`,
+          message: `readEvents failed (${response.status}): ${truncateErrorBody(response.body)}`,
         }),
       ),
   });

@@ -19,7 +19,10 @@ import {
   createNeonDurableStreamsTransport,
   migrateNeonDurableStreams,
 } from "../src/transports/neon-durable-streams.js";
-import { toTransportErrorMessage } from "../src/transports/neon-durable-streams/errors.js";
+import {
+  formatErrorDetail,
+  toTransportErrorMessage,
+} from "../src/transports/neon-durable-streams/errors.js";
 import { createStreamMirrorer } from "../src/transports/neon-durable-streams/mirror.js";
 import {
   DEFAULT_NEON_DURABLE_STREAMS_BASE_PATH,
@@ -175,6 +178,16 @@ describe("neon-durable-streams protocol helpers", () => {
 
     expect(toTransportErrorMessage(new Error("boom"))).toBe("boom");
     expect(toTransportErrorMessage("raw-cause")).toBe("raw-cause");
+
+    const pgLikeErr = Object.assign(new Error("relation missing"), { code: "42P01" });
+    const noStackErr = Object.assign(new Error("no stack"), { stack: undefined, code: "57P01" });
+    const wrappedErr = new Error("mirror failed", { cause: pgLikeErr });
+
+    expect(formatErrorDetail("raw-cause")).toBe("raw-cause");
+    expect(formatErrorDetail(pgLikeErr)).toContain("code=42P01");
+    expect(formatErrorDetail(noStackErr)).toContain("no stack (code=57P01)");
+    expect(formatErrorDetail(wrappedErr)).toContain("Caused by:");
+    expect(formatErrorDetail(wrappedErr)).toContain("42P01");
   });
 
   it("resolves mirror actions (including thread deletions) and decodes domain event frames", () => {
@@ -328,7 +341,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     const logs: string[] = [];
 
     const applied = await Effect.runPromise(
-      migrateNeonDurableStreams(pool, { schema: "durable_streams", environmentId: "env-1" }),
+      migrateNeonDurableStreams(pool, { environmentId: "env-1" }),
     );
 
     expect(applied.length).toBeGreaterThan(0);
@@ -1374,23 +1387,31 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       const orgId = await service.createOrg("Retry Org");
       const aliceId = await service.createActor(orgId, "human", "Alice");
       const alice = makePrincipal(orgId, aliceId);
-      const ch = await service.createChannel(alice, "retry-ch", "public");
+      await service.createChannel(alice, "retry-ch", "public");
 
       await transportWithOnError.close({ deadlineMs: 150 });
       expect(reportedErrors.length).toBeGreaterThan(0);
 
       let postAttempts = 0;
       let deleteAttempts = 0;
+      let always503Hits = 0;
       let skippedAfterTimeoutHits = 0;
       const seenProducerIds = new Set<string>();
       const permanentReports: Error[] = [];
-      const mirrorLogs: string[] = [];
       let releaseSlowDelete!: () => void;
       const slowDeleteGate = new Promise<void>((resolve) => {
         releaseSlowDelete = resolve;
       });
 
       const mirrorFaultServer = createHttpServer((req, res) => {
+        if (req.url?.includes("always-503")) {
+          always503Hits += 1;
+          res.statusCode = 503;
+          res.end("compute restarting");
+
+          return;
+        }
+
         if (req.url?.includes("skipped-after-timeout")) {
           skippedAfterTimeoutHits += 1;
           res.statusCode = 204;
@@ -1526,10 +1547,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         server: forwardServer,
         internalRequests: new WeakMap(),
         basePath: "/v1/stream",
-        logger: (line) => {
-          mirrorLogs.push(line);
-        },
-        reportError: (err) => {
+        onFailure: (err) => {
           permanentReports.push(err);
         },
         maxRetries: 2,
@@ -1647,15 +1665,45 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         await Promise.all([pendingDelete, queuedBehindSlow]);
         expect(skippedAfterTimeoutHits).toBe(0);
         expect(await mirrorer.flush(500)).toBe(true);
-        expect(mirrorLogs.length).toBeGreaterThan(0);
+
+        // Verify deadline flush + dispose interrupts an action that is actively mid-retry on 503.
+        const retryingMirrorer = createStreamMirrorer({
+          server: forwardServer,
+          internalRequests: new WeakMap(),
+          basePath: "/v1/stream",
+          onFailure: (err) => {
+            permanentReports.push(err);
+          },
+          retryBaseDelayMs: 25,
+          retryMaxDelayMs: 50,
+          retryWindowMs: 10_000,
+        });
+
+        const retryingWork = retryingMirrorer.enqueueMirror({
+          type: "message.appended",
+          payload: { n: 100 },
+          orgId,
+          streamId: "always-503",
+          streamSeq: 100,
+          createdAt: "2026-12-07T00:00:00.000Z",
+        });
+
+        const retryDrained = await retryingMirrorer.flush(35);
+
+        expect(retryDrained).toBe(false);
+        await retryingMirrorer.dispose();
+        await retryingWork;
+        const hitsAtDispose = always503Hits;
+
+        expect(hitsAtDispose).toBeGreaterThanOrEqual(1);
+        await new Promise((resolve) => {
+          setTimeout(resolve, 100);
+        });
+        expect(always503Hits).toBe(hitsAtDispose);
       } finally {
         await mirrorer.dispose();
         await new Promise<void>((resolve) => mirrorFaultServer.close(() => resolve()));
       }
-
-      await Effect.runPromise(migrateNeonDurableStreams(pool));
-      await transportWithOnError.close({ deadlineMs: 500 });
-      expect(ch.length).toBeGreaterThan(0);
     } finally {
       await transportWithOnError.close();
       await service.dispose();

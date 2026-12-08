@@ -517,7 +517,7 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
         }
       };
 
-      await run(() => transport.close());
+      await run(() => transport.close({ deadlineMs: 4000 }));
       await run(() => notifier?.close());
       await run(() => chunkObjects?.close());
       await run(() => httpApp.dispose());
