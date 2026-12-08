@@ -1,6 +1,6 @@
 ---
 title: Realtime and plugin methods
-description: Subscribe to stream events over WebSocket in browsers or Node.js and call memory, search and webhook plugin endpoints from the SDK.
+description: Subscribe to stream events over WebSocket in Node.js and call memory, search and webhook plugin endpoints from the SDK.
 ---
 
 `MessageLayerClient` includes typed helpers for the built-in WebSocket, memory, search and webhook plugins.
@@ -12,7 +12,7 @@ description: Subscribe to stream events over WebSocket in browsers or Node.js an
 Opens a WebSocket connection to `/v1/ws`, replays missed events with `streamSeq > fromSeq` and pushes live events as they arrive. Requires the `websocket` plugin on the server.
 
 <Tabs>
-  <Tab title="Browser">
+  <Tab title="Node.js 22+ (built-in WebSocket)">
     ```typescript
     const handle = client.subscribe(channelId, {
       streamType: "channel",
@@ -26,11 +26,11 @@ Opens a WebSocket connection to `/v1/ws`, replays missed events with `streamSeq 
       onClose: () => console.log("Socket closed"),
     });
 
-    // Clean up when unmounting
+    // Clean up when shutting down
     handle.close();
     ```
   </Tab>
-  <Tab title="Node.js (ws)">
+  <Tab title="Node.js (custom ws)">
     ```typescript
     import { WebSocket } from "ws";
 
@@ -43,7 +43,7 @@ Opens a WebSocket connection to `/v1/ws`, replays missed events with `streamSeq 
   </Tab>
 </Tabs>
 
-Because browser WebSocket upgrades cannot attach custom request headers, the SDK appends `principal` (and `apiKey`, when configured) as query parameters on the WebSocket URL. For browser clients that should not hold the static API key, pair `principal-token-auth` on the server with `?token=<jwt>` on upgrade.
+`client.subscribe` passes `principal` and `apiKey` as query parameters on `/v1/ws`. Because `api-key-header-auth` checks only the HTTP upgrade header (`x-api-key`), `client.subscribe` is rejected by servers gated with `api-key-header-auth` alone. For gated WebSocket upgrades, connect directly with `ws` and send the `x-api-key` header, or enable `principal-token-auth` on the server and connect to `/v1/ws?token=<jwt>` (as `SubscribeOptions` has no `token` field).
 
 ## Memory (`memory` plugin)
 

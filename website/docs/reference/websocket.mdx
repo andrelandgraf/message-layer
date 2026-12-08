@@ -13,7 +13,7 @@ Supply the principal through one of three mechanisms on upgrade:
 2. `?principal=<url-encoded-json>` query parameter (browsers)
 3. `?token=<hs256-jwt>` when `principal-token-auth` is enabled
 
-When `api-key-header-auth` is enabled without `principal-token-auth`, pass the API key via the configured header (`x-api-key`) or matching query parameter (`?x-api-key=...`).
+When `api-key-header-auth` is enabled without `principal-token-auth`, the upgrade check reads only the configured HTTP header (`x-api-key`), not query parameters. Browsers cannot set custom upgrade headers, so pair `api-key-header-auth` with `principal-token-auth` and connect with `?token=<hs256-jwt>`.
 
 ## Client-to-server frames
 

@@ -182,5 +182,5 @@ Replays durable stream events over HTTP (`GET /v1/streams/:streamId/subscribe`).
 
 ```typescript
 const events = await client.listStreamEvents(channelId, { fromSeq: 40 });
-// [{ id, type, streamSeq, createdAt, payload }]
+// [{ type, streamSeq, createdAt, payload }]
 ```

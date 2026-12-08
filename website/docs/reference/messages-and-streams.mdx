@@ -92,7 +92,7 @@ Replays durable stream events from SQL in ascending `streamSeq` order. Requires 
 
 | Param | Type | Default | Description |
 | --- | --- | --- | --- |
-| `fromSeq` | `integer` | `0` | Return events with `streamSeq > fromSeq` (events with `streamSeq: null` are included when `fromSeq` is `0`) |
+| `fromSeq` | `integer` | `0` | Return stream events with non-null `streamSeq > fromSeq` |
 
 **Response `200`**
 
@@ -100,7 +100,8 @@ Replays durable stream events from SQL in ascending `streamSeq` order. Requires 
 {
   "events": [
     {
-      "id": "evt_01",
+      "orgId": "org_01",
+      "streamId": "chn_01",
       "type": "message.appended",
       "payload": { "messageId": "msg_01", "actorId": "act_01" },
       "streamSeq": 1,

@@ -1,8 +1,6 @@
 import { defineConfig } from "blume";
 import { orama } from "blume/search";
 
-const siteUrl = process.env.SITE_URL?.trim();
-
 export default defineConfig({
   title: "message-layer",
   description: "Headless messaging and coordination layer for humans, agents and apps.",
@@ -47,11 +45,10 @@ export default defineConfig({
   },
   agents: {
     llmsTxt: true,
-    ...(siteUrl ? { catalog: true, skillMd: true } : {}),
   },
   seo: {
-    og: { enabled: Boolean(siteUrl) },
-    sitemap: Boolean(siteUrl),
+    og: { enabled: false },
+    sitemap: false,
     robots: true,
     structuredData: true,
   },
@@ -70,5 +67,4 @@ export default defineConfig({
       { label: "Plugins", href: "/plugins" },
     ],
   },
-  ...(siteUrl ? { deployment: { site: siteUrl } } : {}),
 });

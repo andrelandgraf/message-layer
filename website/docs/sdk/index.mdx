@@ -5,7 +5,7 @@ sidebar:
   label: Overview
 ---
 
-`message-layer/sdk` exports a typed HTTP and WebSocket client for talking to a `message-layer` server. It runs in Node.js 22+ and any runtime with global `fetch` and `WebSocket`.
+`message-layer/sdk` exports a typed HTTP and WebSocket client for talking to a `message-layer` server. It targets Node.js 22+ (or any runtime with Node built-ins `node:crypto` and `node:timers/promises`).
 
 ```bash
 npm install message-layer
@@ -37,7 +37,7 @@ const client = new MessageLayerClient({
 | --- | --- | --- | --- |
 | `baseUrl` | `string` | yes | Server base URL (trailing slashes are stripped automatically) |
 | `principal` | `Principal` | no | Identity serialized into the `x-principal` header on every request. Required for all methods except `createOrg` and `createActor`. |
-| `apiKey` | `string` | no | Shared secret for servers using `api-key-header-auth`. Sent in the configured header on HTTP requests and as a query parameter on WebSocket upgrade URLs. |
+| `apiKey` | `string` | no | Shared secret for servers using `api-key-header-auth`. Sent in `apiKeyHeader` on HTTP requests. Note: `subscribe()` appends it as a query parameter on the WebSocket URL, which `api-key-header-auth` does not read on upgrade. |
 | `apiKeyHeader` | `string` | no | Custom API key header name (defaults to `x-api-key`) |
 | `fetch` | `typeof globalThis.fetch` | no | Custom `fetch` implementation for middleware or framework cache control |
 

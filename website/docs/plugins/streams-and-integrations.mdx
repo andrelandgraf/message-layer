@@ -71,7 +71,7 @@ Delivers matching `DomainEvent`s via outbound HTTP `POST` requests with SSRF hos
 | Method | Path | Purpose |
 | --- | --- | --- |
 | `POST` | `/v1/webhooks/subscriptions` | Register a subscription (`{ endpoint, eventTypes, streamId?, secret? }`, requires `webhook:subscribe`) |
-| `GET` | `/v1/webhooks/subscriptions` | List subscriptions (`?includeDisabled=true`, requires `webhook:read`) |
+| `GET` | `/v1/webhooks/subscriptions` | List subscriptions (`?includeDisabled=true`; returns the caller's own subscriptions by default, or all org subscriptions with `webhook:read`) |
 | `PATCH` | `/v1/webhooks/subscriptions/:subscriptionId` | Enable or disable (`{ enabled: boolean }`) |
 
 Verify incoming signatures on the receiver with `verifyWebhookSignature` and `parseWebhookDeliveryEnvelope` from `message-layer/sdk`.
@@ -127,4 +127,4 @@ Agents can post structured UI trees without installing a server plugin because `
 }
 ```
 
-The Next.js reference client (`clients/nextjs/components/genui/`) renders `json-render` specs across 16 shadcn-inspired components (`Stack`, `Card`, `Separator`, `Heading`, `Text`, `Badge`, `Alert`, `Metric`, `Progress`, `Table`, `TableRow`, `TableCell`, `Button`, `Input`, `Checkbox`, `List`, `ListItem` and `Code`) and includes a live catalog page at `/genui-demo`.
+The Next.js reference client (`clients/nextjs/components/genui/`) renders `json-render` specs across 18 shadcn-inspired components (`Stack`, `Card`, `Separator`, `Heading`, `Text`, `Badge`, `Alert`, `Metric`, `Progress`, `Table`, `TableRow`, `TableCell`, `Button`, `Input`, `Checkbox`, `List`, `ListItem` and `Code`) and includes a live catalog page at `/genui-demo`.

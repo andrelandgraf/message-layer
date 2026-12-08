@@ -49,11 +49,12 @@ const token = mintPrincipalToken({
   orgId,
   scopes: ["message:append"],
   provider: "myapp/web",
+  jti: crypto.randomUUID(),
   ttlSeconds: 3600,
 });
 ```
 
-Token claims: `sub` (`actorId`), `oid` (`orgId`), `scp` (`scopes`), `pvd` (`provider`), `iat`, `exp` and optional `jti`.
+Token claims: `sub` (`actorId`), `oid` (`orgId`), `scp` (`scopes`), `pvd` (`provider`), `iat`, `exp` and `jti`.
 
 :::warning[Registration order with api-key-header-auth]
 Always register `api-key-header-auth` first and `principal-token-auth` second. Both wrap the HTTP `upgrade` event with `prependListener`, so registering `principal-token-auth` second ensures it runs first on WebSocket upgrades and injects `x-api-key` before `api-key-header-auth` checks it.

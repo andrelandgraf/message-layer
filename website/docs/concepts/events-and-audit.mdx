@@ -49,7 +49,7 @@ Stream-scoped events carry a non-null `streamSeq`. Org-scoped events carry `stre
 
 Two built-in transports expose stream events:
 
-1. **HTTP replay** (`GET /v1/streams/:streamId/subscribe?fromSeq=N`) returns durable events with `streamSeq > N` in ascending `streamSeq` order. Events on the stream without a `streamSeq` are included when `fromSeq` is `0`.
+1. **HTTP replay** (`GET /v1/streams/:streamId/subscribe?fromSeq=N`) returns durable stream events with non-null `streamSeq > N` in ascending `streamSeq` order. Events with `streamSeq: null` are not returned by stream replay.
 2. **WebSocket push** (`GET /v1/ws` via the `websocket` plugin) replays durable events with `streamSeq > fromSeq` from SQL first, then forwards live events from the in-process `EventBus`.
 
 Keep two rules in mind when building consumers:

@@ -20,6 +20,7 @@ jobs:
         with:
           node-version: "22"
           cache: "pnpm"
+          cache-dependency-path: "**/pnpm-lock.yaml"
       - run: pnpm install --frozen-lockfile
       - run: pnpm exec effect-tsgo oxlint --type-aware --deny-warnings src
       - run: pnpm run typecheck
