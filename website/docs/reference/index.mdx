@@ -24,7 +24,7 @@ x-principal: {"actorId":"act_01","orgId":"org_01","scopes":["channel:create"],"p
 
 ### Securing public servers
 
-When exposing the server directly on the public internet, add `api-key-header-auth` (shared secret in `x-api-key` covering every `/v1/*` route, including `POST /v1/orgs` and `POST /v1/actors`) and optionally `principal-token-auth` (HS256 JWTs in `Authorization: Bearer <jwt>` or `?token=<jwt>` for browsers). See [Auth and ops plugins](/plugins/auth-and-ops).
+When exposing the server directly on the public internet, add `api-key-header-auth` with `strict: true` (shared secret in `x-api-key` covering every `/v1/*` route, including `POST /v1/orgs` and `POST /v1/actors`) and optionally `principal-token-auth` (HS256 JWTs in `Authorization: Bearer <jwt>` or `?token=<jwt>` for browsers). See [Server and storage](/deployment/server-and-storage) and [Auth and ops plugins](/plugins/auth-and-ops).
 
 ## Error format and status codes
 
