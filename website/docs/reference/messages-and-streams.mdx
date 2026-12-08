@@ -86,7 +86,7 @@ Lists messages in a stream in ascending `streamSeq` order. Requires read access 
 
 ## `GET /v1/streams/:streamId/subscribe`
 
-Replays up to 200 durable stream events from SQL in ascending `streamSeq` order. Pass the last returned `streamSeq` as `fromSeq` to page forward. Requires read access to the stream.
+Replays up to 200 durable stream events from SQL in ascending `streamSeq` order. When a full 200-event page is returned, request the next page with `fromSeq` set to `lastStreamSeq - 1` and deduplicate (`message.appended` by `streamSeq`, `mention.recorded` and `command.invoked` by `(payload.messageId, payload.partIndex)`) so same-`streamSeq` events split across a page boundary are not skipped. Requires read access to the stream.
 
 **Query parameters**
 

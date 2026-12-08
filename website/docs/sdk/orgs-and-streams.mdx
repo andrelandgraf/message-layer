@@ -178,7 +178,7 @@ Returns `{ lastSeenSeq, lastAckSeq, updatedAt } | null` for the principal on `st
 
 ### `listStreamEvents(streamId, options?)`
 
-Replays up to 200 durable stream events over HTTP (`GET /v1/streams/:streamId/subscribe`). Pass the last returned `streamSeq` as `fromSeq` to page forward. Useful when a stateless worker needs catch-up replay without opening a WebSocket.
+Replays up to 200 durable stream events over HTTP (`GET /v1/streams/:streamId/subscribe`). When a full 200-event page is returned, request the next page with `fromSeq` set to `lastStreamSeq - 1` and deduplicate (`message.appended` by `streamSeq`, `mention.recorded` and `command.invoked` by `(payload.messageId, payload.partIndex)`) so same-`streamSeq` events at the page boundary are not skipped. Useful when a stateless worker needs catch-up replay without opening a WebSocket.
 
 ```typescript
 const events = await client.listStreamEvents(channelId, { fromSeq: 40 });

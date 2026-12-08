@@ -20,7 +20,7 @@ Each event has six top-level fields:
 }
 ```
 
-Only `message.appended`, `mention.recorded` and `command.invoked` carry a non-null `streamSeq`. Other stream-attached events (such as `channel.created`, `thread.created`, `message.redacted`, `cursor.updated` and `artifact.*`) carry a `streamId` with `streamSeq: null`: they arrive live over WebSocket but are skipped by `fromSeq` SQL replay. Org-scoped events carry `streamId: null` and `streamSeq: null`.
+Only `message.appended`, `mention.recorded` and `command.invoked` carry a non-null `streamSeq`, and all events emitted for the same message share that message's `streamSeq`. Other stream-attached events (such as `channel.created`, `thread.created`, `message.redacted`, `cursor.updated` and `artifact.*`) carry a `streamId` with `streamSeq: null`: they arrive live over WebSocket but are skipped by `fromSeq` SQL replay. Org-scoped events carry `streamId: null` and `streamSeq: null`.
 
 | Event type | Scope | `streamSeq` | Trigger |
 | --- | --- | --- | --- |
@@ -51,13 +51,13 @@ Only `message.appended`, `mention.recorded` and `command.invoked` carry a non-nu
 
 Two built-in transports expose stream events:
 
-1. **HTTP replay** (`GET /v1/streams/:streamId/subscribe?fromSeq=N`) returns up to 200 durable stream events with non-null `streamSeq > N` in ascending `streamSeq` order. Events with `streamSeq: null` are not returned by stream replay. Pass the last returned `streamSeq` as `fromSeq` to page forward.
+1. **HTTP replay** (`GET /v1/streams/:streamId/subscribe?fromSeq=N`) returns up to 200 durable stream events with non-null `streamSeq > N` in ascending `streamSeq` order. Events with `streamSeq: null` are not returned by stream replay. When a full 200-event page is returned, request the next page with `fromSeq` set to `lastStreamSeq - 1` and apply the deduplication rule below so same-`streamSeq` events split across a page boundary are not skipped.
 2. **WebSocket push** (`GET /v1/ws` via the `websocket` plugin) replays up to 200 durable events with non-null `streamSeq > fromSeq` from SQL first, then forwards live events from the in-process `EventBus`. Clients more than 200 events behind should catch up with HTTP replay before subscribing live.
 
 Keep two rules in mind when building consumers:
 
 - **Stream subscriptions only deliver stream-scoped events.** Org-scoped events such as `permission_request.created`, `permission_request.resolved`, `grant.created` and `command.registered` do not arrive on a channel subscription. Use the `webhooks` plugin or poll `GET /v1/permission-requests/:requestId` (wrapped by `client.waitForPermissionResolution` in the SDK) to react to org-scoped events.
-- **Deduplicate non-null `streamSeq` values only.** When combining replay with live push, an event written during the handoff window can appear in both. Ignore events where `event.streamSeq !== null && event.streamSeq <= lastProcessedSeq`, and always process live events where `streamSeq` is `null` (such as `message.redacted`, `cursor.updated` and `artifact.*`).
+- **Deduplicate by event kind, not `streamSeq` alone.** Because `message.appended`, `mention.recorded` and `command.invoked` for one message share the same `streamSeq`, skipping every event with `streamSeq <= lastProcessedSeq` would drop mentions and slash commands. Skip duplicate `message.appended` events where `streamSeq <= lastProcessedSeq`, deduplicate `mention.recorded` and `command.invoked` by `(payload.messageId, payload.partIndex)`, and always process live events where `streamSeq` is `null` (such as `message.redacted`, `cursor.updated` and `artifact.*`).
 
 For serverless or multi-isolate deployments where the in-process `EventBus` cannot push across processes, pair Postgres with `@neon/durable-streams` and Neon Realtime. See [Neon BaaS deployment](/deployment/neon-baas).
 
