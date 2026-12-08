@@ -1,8 +1,13 @@
 import { Effect } from "effect";
 import type { DomainEvent } from "../../core/types.js";
-import { DurableStreamTransportError, toTransportErrorMessage } from "./errors.js";
+import {
+  DurableStreamNotFoundError,
+  DurableStreamTransportError,
+  toTransportErrorMessage,
+} from "./errors.js";
 import {
   decodeDomainEventFrames,
+  isValidStreamId,
   normalizeBasePath,
   toDurableStreamPath,
 } from "./protocol.js";
@@ -30,7 +35,10 @@ export type NeonDurableStreamsClient = {
   readonly readEvents: (
     streamId: string,
     options?: { readonly offset?: string },
-  ) => Effect.Effect<DurableStreamReadResult, DurableStreamTransportError>;
+  ) => Effect.Effect<
+    DurableStreamReadResult,
+    DurableStreamTransportError | DurableStreamNotFoundError
+  >;
   readonly head: (
     streamId: string,
   ) => Effect.Effect<DurableStreamHeadResult, DurableStreamTransportError>;
@@ -47,13 +55,26 @@ const stripTrailingSlash = (url: string): string => (url.endsWith("/") ? url.sli
 const buildHeaders = (baseHeaders: Readonly<Record<string, string>> | undefined): Headers =>
   new Headers(baseHeaders);
 
+const validateStreamId = (
+  operation: string,
+  streamId: string,
+): Effect.Effect<void, DurableStreamTransportError> =>
+  isValidStreamId(streamId)
+    ? Effect.void
+    : Effect.fail(
+        DurableStreamTransportError.make({
+          operation,
+          message: `invalid durable stream id: "${streamId}"`,
+        }),
+      );
+
 const sendRequest = (
   fetchFn: (request: Request) => Promise<Response>,
   operation: string,
   request: Request,
 ): Effect.Effect<Response, DurableStreamTransportError> =>
   Effect.tryPromise({
-    try: async () => fetchFn(request),
+    try: async (signal) => fetchFn(new Request(request, { signal })),
     catch: (cause) =>
       DurableStreamTransportError.make({
         operation,
@@ -62,12 +83,26 @@ const sendRequest = (
       }),
   });
 
+const readTextWithAbort = async (response: Response, signal: AbortSignal): Promise<string> => {
+  const cancelBody = () => {
+    void response.body?.cancel().catch(() => undefined);
+  };
+
+  signal.addEventListener("abort", cancelBody, { once: true });
+
+  try {
+    return await response.text();
+  } finally {
+    signal.removeEventListener("abort", cancelBody);
+  }
+};
+
 const readResponseText = (
   operation: string,
   response: Response,
 ): Effect.Effect<string, DurableStreamTransportError> =>
   Effect.tryPromise({
-    try: async () => response.text(),
+    try: async (signal) => readTextWithAbort(response, signal),
     catch: (cause) =>
       DurableStreamTransportError.make({
         operation,
@@ -77,11 +112,28 @@ const readResponseText = (
       }),
   });
 
+const dispatchStatus = <A, E>(
+  response: Response,
+  handlers: {
+    readonly onOk: () => Effect.Effect<A, E>;
+    readonly onNotFound: () => Effect.Effect<A, E>;
+    readonly onError: () => Effect.Effect<A, E>;
+  },
+): Effect.Effect<A, E> => {
+  if (response.status === 200) {
+    return handlers.onOk();
+  }
+
+  return response.status === 404 ? handlers.onNotFound() : handlers.onError();
+};
+
 const buildReadEvents = (runtime: ClientRuntime) =>
   Effect.fn("NeonDurableStreamsClient.readEvents")(function* (
     streamId: string,
     readOptions?: { readonly offset?: string },
   ) {
+    yield* validateStreamId("readEvents", streamId);
+
     const offset = readOptions?.offset ?? "-1";
 
     const request = new Request(
@@ -94,36 +146,55 @@ const buildReadEvents = (runtime: ClientRuntime) =>
 
     const response = yield* sendRequest(runtime.fetchFn, "readEvents", request);
 
-    if (response.status !== 200) {
-      const body = yield* readResponseText("readEvents", response);
+    return yield* dispatchStatus<
+      DurableStreamReadResult,
+      DurableStreamTransportError | DurableStreamNotFoundError
+    >(response, {
+      onOk: () =>
+        Effect.gen(function* () {
+          const body = yield* readResponseText("readEvents", response);
+          const decoded = decodeDomainEventFrames(body);
 
-      return yield* DurableStreamTransportError.make({
-        operation: "readEvents",
-        status: response.status,
-        message: `readEvents failed (${response.status}): ${body}`,
-      });
-    }
+          if (!decoded.ok) {
+            return yield* DurableStreamTransportError.make({
+              operation: "readEvents",
+              status: response.status,
+              message: `invalid durable stream payload: ${decoded.message}`,
+            });
+          }
 
-    const body = yield* readResponseText("readEvents", response);
-    const decoded = decodeDomainEventFrames(body);
+          return {
+            events: decoded.events,
+            nextOffset: response.headers.get("stream-next-offset"),
+            upToDate: response.headers.get("stream-up-to-date") === "true",
+          };
+        }),
+      onNotFound: () =>
+        Effect.gen(function* () {
+          const body = yield* readResponseText("readEvents", response);
 
-    if (!decoded.ok) {
-      return yield* DurableStreamTransportError.make({
-        operation: "readEvents",
-        status: response.status,
-        message: `invalid durable stream payload: ${decoded.message}`,
-      });
-    }
+          return yield* DurableStreamNotFoundError.make({
+            streamId,
+            message: body.length > 0 ? body : `stream "${streamId}" not found`,
+          });
+        }),
+      onError: () =>
+        Effect.gen(function* () {
+          const body = yield* readResponseText("readEvents", response);
 
-    return {
-      events: decoded.events,
-      nextOffset: response.headers.get("stream-next-offset"),
-      upToDate: response.headers.get("stream-up-to-date") === "true",
-    };
+          return yield* DurableStreamTransportError.make({
+            operation: "readEvents",
+            status: response.status,
+            message: `readEvents failed (${response.status}): ${body}`,
+          });
+        }),
+    });
   });
 
 const buildHead = (runtime: ClientRuntime) =>
   Effect.fn("NeonDurableStreamsClient.head")(function* (streamId: string) {
+    yield* validateStreamId("head", streamId);
+
     const request = new Request(runtime.streamUrl(streamId), {
       method: "HEAD",
       headers: buildHeaders(runtime.baseHeaders),
@@ -131,23 +202,28 @@ const buildHead = (runtime: ClientRuntime) =>
 
     const response = yield* sendRequest(runtime.fetchFn, "head", request);
 
-    if (response.status === 404) {
-      return { exists: false, nextOffset: null, contentType: null };
-    }
-
-    if (response.status !== 200) {
-      return yield* DurableStreamTransportError.make({
-        operation: "head",
-        status: response.status,
-        message: `head failed (${response.status})`,
-      });
-    }
-
-    return {
-      exists: true,
-      nextOffset: response.headers.get("stream-next-offset"),
-      contentType: response.headers.get("content-type"),
-    };
+    return yield* dispatchStatus<DurableStreamHeadResult, DurableStreamTransportError>(response, {
+      onOk: () =>
+        Effect.succeed({
+          exists: true,
+          nextOffset: response.headers.get("stream-next-offset"),
+          contentType: response.headers.get("content-type"),
+        }),
+      onNotFound: () =>
+        Effect.succeed({
+          exists: false,
+          nextOffset: null,
+          contentType: null,
+        }),
+      onError: () =>
+        Effect.fail(
+          DurableStreamTransportError.make({
+            operation: "head",
+            status: response.status,
+            message: `head failed (${response.status})`,
+          }),
+        ),
+    });
   });
 
 export const createNeonDurableStreamsClient = (
@@ -155,8 +231,8 @@ export const createNeonDurableStreamsClient = (
 ): NeonDurableStreamsClient => {
   const baseUrl = stripTrailingSlash(options.baseUrl.trim());
 
-  if (baseUrl.length === 0) {
-    throw new Error("neon-durable-streams client requires a non-empty baseUrl");
+  if (baseUrl.length === 0 || !URL.canParse(baseUrl)) {
+    throw new Error("neon-durable-streams client requires a valid absolute baseUrl");
   }
 
   const basePath = normalizeBasePath(options.basePath);

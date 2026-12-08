@@ -10,5 +10,13 @@ export class DurableStreamTransportError extends Schema.TaggedError<
   cause: Schema.optional(Schema.Unknown),
 }) {}
 
+export class DurableStreamNotFoundError extends Schema.TaggedError<
+  DurableStreamNotFoundError,
+  { readonly brand: unique symbol }
+>()("DurableStreamNotFoundError", {
+  streamId: Schema.String,
+  message: Schema.String,
+}) {}
+
 export const toTransportErrorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);

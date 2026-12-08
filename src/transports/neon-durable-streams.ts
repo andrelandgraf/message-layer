@@ -1,4 +1,7 @@
-export { DurableStreamTransportError } from "./neon-durable-streams/errors.js";
+export {
+  DurableStreamNotFoundError,
+  DurableStreamTransportError,
+} from "./neon-durable-streams/errors.js";
 
 export {
   createNeonDurableStreamsClient,

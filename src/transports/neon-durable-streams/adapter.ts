@@ -187,7 +187,14 @@ export const migrateNeonDurableStreams = (
         message: toTransportErrorMessage(cause),
         cause,
       }),
-  });
+  }).pipe(
+    Effect.withSpan("neon_durable_streams.migrate", {
+      attributes: {
+        schema: options?.schema ?? "durable_streams",
+        environmentId: options?.environmentId ?? "default",
+      },
+    }),
+  );
 
 export const createNeonDurableStreamsTransport = (
   options: NeonDurableStreamsTransportOptions,
@@ -225,6 +232,12 @@ export const createNeonDurableStreamsTransport = (
     internalRequests,
     basePath,
     logger: options.logger,
+    reportError:
+      options.onError === undefined
+        ? undefined
+        : (error) => {
+            options.onError?.(error);
+          },
   });
 
   const unsubscribe =
@@ -235,7 +248,9 @@ export const createNeonDurableStreamsTransport = (
   return {
     basePath,
     fetch: async (request: Request) => server.fetch(request),
-    flush: mirrorer.flush,
+    flush: async () => {
+      await mirrorer.flush();
+    },
     maintain: async (maintainOptions?: MaintenanceOptions) => server.maintain(maintainOptions),
     inspectHealth: async () => server.inspectHealth(),
     close: async (closeOptions?: { readonly deadlineMs?: number }) => {
@@ -246,9 +261,13 @@ export const createNeonDurableStreamsTransport = (
       unsubscribe?.();
 
       try {
-        await mirrorer.flush();
+        await mirrorer.flush(closeOptions?.deadlineMs);
       } finally {
-        await server.close(closeOptions);
+        try {
+          await server.close(closeOptions);
+        } finally {
+          await mirrorer.dispose();
+        }
       }
     },
   };
