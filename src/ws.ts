@@ -67,6 +67,7 @@ type ConnectionContext = {
   readonly bus: EventBus;
   readonly subscriptions: Map<string, Subscription>;
   readonly send: SendFrame;
+  readonly logger: (message: string) => void;
 };
 
 export const rawDataToString = (raw: RawData): string => {
@@ -217,6 +218,7 @@ const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): P
     } else if (error instanceof NotFoundError) {
       ctx.send({ type: "error", error: error.message, code: "NOT_FOUND" });
     } else {
+      ctx.logger(`[ws] subscribe failed: ${String(error)}`);
       ctx.send({ type: "error", error: "internal error" });
     }
   }
@@ -294,12 +296,16 @@ export const sendFrameSafe = (
   }
 };
 
-const handleConnection = (
-  ws: WebSocket,
-  principal: Principal,
-  service: MessageLayerService,
-  bus: EventBus,
-): void => {
+type ConnectionParams = {
+  readonly ws: WebSocket;
+  readonly principal: Principal;
+  readonly service: MessageLayerService;
+  readonly bus: EventBus;
+  readonly logger: (message: string) => void;
+};
+
+const handleConnection = (params: ConnectionParams): void => {
+  const { ws, principal, service, bus, logger } = params;
   const subscriptions = new Map<string, Subscription>();
 
   const cleanup = () => {
@@ -314,7 +320,7 @@ const handleConnection = (
     sendFrameSafe(ws, frame, cleanup);
   };
 
-  const ctx: ConnectionContext = { principal, service, bus, subscriptions, send };
+  const ctx: ConnectionContext = { principal, service, bus, subscriptions, send, logger };
 
   ws.on("message", (raw) => {
     void handleIncomingMessage(ctx, raw);
@@ -330,9 +336,10 @@ export const attachWebSocketServer = (
   httpServer: HttpServer,
   service: MessageLayerService,
   bus: EventBus,
-  options: { readonly path?: string } = {},
+  options: { readonly path?: string; readonly logger?: (message: string) => void } = {},
 ): WebSocketServerHandle => {
   const path = options.path ?? "/v1/ws";
+  const logger = options.logger ?? console.error;
   const wss = new WebSocketServer({ noServer: true });
 
   const onUpgrade = (req: IncomingMessage, socket: Socket, head: Buffer) => {
@@ -352,7 +359,7 @@ export const attachWebSocketServer = (
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
-      handleConnection(ws, principal, service, bus);
+      handleConnection({ ws, principal, service, bus, logger });
     });
   };
 

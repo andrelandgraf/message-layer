@@ -63,7 +63,7 @@ const dispatchOutboundTelegramMessage = async (
   });
 
   if (Result.isFailure(outcome)) {
-    const reason = outcome.failure;
+    const reason = outcome.failure.message;
 
     await ctx.db.query(
       `UPDATE telegram_bridge_outbound_deliveries

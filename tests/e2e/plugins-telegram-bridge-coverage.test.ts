@@ -433,11 +433,11 @@ describe("Wave 4C-2: telegram-bridge 100% coverage", () => {
     const errStep = await runTelegramStep(async () => {
       throw new Error("step-error");
     });
-    expect(Result.isFailure(errStep) && errStep.failure).toBe("step-error");
+    expect(Result.isFailure(errStep) && errStep.failure.message).toBe("step-error");
     const rawStep = await runTelegramStep(async () => {
       throw "raw-step-error";
     });
-    expect(Result.isFailure(rawStep) && rawStep.failure).toBe("raw-step-error");
+    expect(Result.isFailure(rawStep) && rawStep.failure.message).toBe("raw-step-error");
 
     // Real internal error during processInboundUpdate when setup points to a channel in another org
     const otherOrgCh = await srv.service.createChannel(

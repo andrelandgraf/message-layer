@@ -23,6 +23,7 @@ import {
 
 const withMemoryErrorHandling = async (
   c: HttpRouteContext,
+  ctx: PluginRuntimeContext,
   fn: () => Promise<Response>,
 ): Promise<Response> => {
   try {
@@ -39,6 +40,10 @@ const withMemoryErrorHandling = async (
     if (error instanceof ValidationError) {
       return c.json({ error: error.message, code: "VALIDATION" }, 400);
     }
+
+    ctx.logger(
+      `[memory] ${c.req.raw.method} ${new URL(c.req.raw.url).pathname} failed: ${String(error)}`,
+    );
 
     return c.json({ error: "internal error", code: "ERROR" }, 500);
   }
@@ -83,7 +88,7 @@ const handleListMemory = async (
     return c.json({ error: "missing or invalid principal" }, 401);
   }
 
-  return withMemoryErrorHandling(c, async () => {
+  return withMemoryErrorHandling(c, ctx, async () => {
     const streamId = c.req.query("streamId");
     const promotedOnly = c.req.query("promoted") === "true";
 
@@ -121,7 +126,7 @@ const handleSearchMemory = async (
     return c.json({ error: "missing or invalid principal" }, 401);
   }
 
-  return withMemoryErrorHandling(c, async () => {
+  return withMemoryErrorHandling(c, ctx, async () => {
     const q = (c.req.query("q") ?? "").trim();
 
     if (q.length === 0) {
@@ -163,7 +168,7 @@ const handleGetMemory = async (
     return c.json({ error: "missing or invalid principal" }, 401);
   }
 
-  return withMemoryErrorHandling(c, async () => {
+  return withMemoryErrorHandling(c, ctx, async () => {
     const memoryId = c.req.param("memoryId");
     const unit = await loadMemoryById(ctx, principal.orgId, memoryId);
 
@@ -189,7 +194,7 @@ const handlePromoteMemory = async (
     return c.json({ error: "missing or invalid principal" }, 401);
   }
 
-  return withMemoryErrorHandling(c, async () => {
+  return withMemoryErrorHandling(c, ctx, async () => {
     await assertActorInOrg(ctx, principal);
 
     const memoryId = c.req.param("memoryId");

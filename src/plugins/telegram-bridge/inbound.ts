@@ -238,7 +238,7 @@ const processInboundUpdate = async (
   });
 
   if (Result.isFailure(outcome)) {
-    await finish("error", { error: outcome.failure });
+    await finish("error", { error: outcome.failure.message });
 
     return c.json({ ok: true, error: "internal-error" }, 200);
   }

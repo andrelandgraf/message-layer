@@ -146,6 +146,10 @@ export const withDurablePrincipal = async (
       return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
     }
 
+    ctx.logger(
+      `[durable-streams] ${c.req.raw.method} ${new URL(c.req.raw.url).pathname} failed: ${String(error)}`,
+    );
+
     return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
   }
 };

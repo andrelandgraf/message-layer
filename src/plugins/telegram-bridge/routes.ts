@@ -69,6 +69,10 @@ const withTelegramPrincipal = async (
       return Response.json({ error: error.message, code: "VALIDATION" }, { status: 400 });
     }
 
+    ctx.logger(
+      `[telegram-bridge] ${c.req.raw.method} ${new URL(c.req.raw.url).pathname} failed: ${String(error)}`,
+    );
+
     return Response.json({ error: "internal error", code: "ERROR" }, { status: 500 });
   }
 };
@@ -156,9 +160,9 @@ const createSetupRecord = async (
   if (Result.isFailure(webhookOutcome)) {
     await ctx.db.query(
       "UPDATE telegram_bridge_setups SET status='error', last_error=?, updated_at=? WHERE id=?",
-      [webhookOutcome.failure, new Date().toISOString(), setupId],
+      [webhookOutcome.failure.message, new Date().toISOString(), setupId],
     );
-    throw new ValidationError(webhookOutcome.failure);
+    throw webhookOutcome.failure;
   }
 
   return {
@@ -313,7 +317,9 @@ const handleDisableSetup = async (
     });
 
     if (Result.isFailure(deleteOutcome)) {
-      ctx.logger(`[telegram-bridge] deleteWebhook failed for ${setup.id}: ${deleteOutcome.failure}`);
+      ctx.logger(
+        `[telegram-bridge] deleteWebhook failed for ${setup.id}: ${deleteOutcome.failure.message}`,
+      );
     }
 
     const now = new Date().toISOString();

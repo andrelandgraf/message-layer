@@ -3,7 +3,7 @@ import type { AddressInfo } from "node:net";
 import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { Effect, Fiber, Schema } from "effect";
+import { Deferred, Effect, Fiber, Logger, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 import { WebSocket } from "ws";
 import { defaultServerConfig, loadServerConfig, parseServerConfig } from "../../src/config.js";
@@ -743,35 +743,39 @@ describe("config, event-bus, plugins, server-runtime, and server CLI", () => {
     await expect(srv2.close()).rejects.toThrow();
 
     // createServerMainProgram with ws string plugin and ws object plugin + clean fiber interrupt.
-    const fiber1 = Effect.runFork(
-      createServerMainProgram({
-        port: 0,
-        config: {
-          port: 0,
-          storage: { adapter: "pglite", path: "memory://" },
-          artifacts: { kind: "memory" },
-          plugins: ["websocket"],
-        },
-        logger: () => undefined,
-      }),
-    );
-    await new Promise((r) => setTimeout(r, 80));
-    await Effect.runPromise(Fiber.interrupt(fiber1));
+    const runAndShutdown = async (plugins: Array<string | { readonly name: string }>) => {
+      const listeningAddress = Effect.runSync(Deferred.make<string>());
+      const captureLogger = Logger.make(({ message }) => {
+        const text = Array.isArray(message) ? message.map(String).join(" ") : String(message);
+        const match = /message-layer listening on (http:\/\/[^\s]+)/u.exec(text);
+        if (match?.[1] !== undefined) {
+          Deferred.doneUnsafe(listeningAddress, Effect.succeed(match[1]));
+        }
+      });
 
-    const fiber2 = Effect.runFork(
-      createServerMainProgram({
-        port: 0,
-        config: {
+      const fiber = Effect.runFork(
+        createServerMainProgram({
           port: 0,
-          storage: { adapter: "pglite", path: "memory://" },
-          artifacts: { kind: "memory" },
-          plugins: [{ name: "health-meta" }],
-        },
-        logger: () => undefined,
-      }),
-    );
-    await new Promise((r) => setTimeout(r, 80));
-    await Effect.runPromise(Fiber.interrupt(fiber2));
+          config: {
+            port: 0,
+            storage: { adapter: "pglite", path: "memory://" },
+            artifacts: { kind: "memory" },
+            plugins,
+          },
+          logger: () => undefined,
+        }).pipe(Effect.provide(Logger.layer([captureLogger]))),
+      );
+
+      const address = await Effect.runPromise(Deferred.await(listeningAddress));
+      const healthBefore = await fetch(`${address}/health`);
+      expect(healthBefore.status).toBe(200);
+
+      await Effect.runPromise(Fiber.interrupt(fiber));
+      await expect(fetch(`${address}/health`)).rejects.toThrow();
+    };
+
+    await runAndShutdown(["websocket"]);
+    await runAndShutdown([{ name: "health-meta" }]);
   });
 });
 

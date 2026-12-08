@@ -125,10 +125,10 @@ export const extractTelegramResult = <A, I>(
 
 export const runTelegramStep = async <T>(
   fn: () => Promise<T>,
-): Promise<Result.Result<T, string>> => {
+): Promise<Result.Result<T, Error>> => {
   try {
     return Result.succeed(await fn());
   } catch (error) {
-    return Result.fail(error instanceof Error ? error.message : String(error));
+    return Result.fail(error instanceof Error ? error : new Error(String(error)));
   }
 };
