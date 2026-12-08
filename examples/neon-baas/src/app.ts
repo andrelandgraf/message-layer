@@ -372,9 +372,6 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
     authenticatePrincipal: (request) =>
       verifiedStreamSessions.get(request) ?? authenticateSession(request),
     logger,
-    onError: (error) => {
-      logger(`[neon-durable-streams] ${formatErrorMessage(error)}`);
-    },
   });
 
   const handleMaintenance = async (request: Request): Promise<Response> => {

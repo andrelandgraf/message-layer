@@ -5,6 +5,7 @@ import {
   DurableStreamNotFoundError,
   DurableStreamTransportError,
   InvalidDurableStreamIdError,
+  InvalidDurableStreamOffsetError,
   toTransportErrorMessage,
   truncateErrorBody,
 } from "./errors.js";
@@ -42,6 +43,7 @@ export type DurableStreamHeadResult =
 
 export type DurableStreamReadError =
   | InvalidDurableStreamIdError
+  | InvalidDurableStreamOffsetError
   | DurableStreamAccessDeniedError
   | DurableStreamNotFoundError
   | DurableStreamTransportError;
@@ -75,6 +77,7 @@ type ResponseWithBody = {
 
 type ReadTransportOutcome =
   | { readonly kind: "ok"; readonly result: DurableStreamReadResult }
+  | { readonly kind: "invalid_offset"; readonly offset: string; readonly body: string }
   | { readonly kind: "denied"; readonly status: number; readonly body: string }
   | { readonly kind: "not_found"; readonly body: string };
 
@@ -163,12 +166,14 @@ const requireNextOffset = (
   return Effect.succeed(nextOffset);
 };
 
-// Keep 401/403/404 as non-error outcomes inside the span so caller denials do not fail traces.
+// Keep 400/401/403/404 as non-error outcomes inside the span so caller mistakes do not fail traces.
 const fetchReadOutcome = Effect.fn("neon_durable_streams.read_events")(function* (
   runtime: ClientRuntime,
   streamId: string,
   readOptions?: { readonly offset?: string },
 ) {
+  yield* Effect.annotateCurrentSpan("stream_id", streamId);
+
   const offset = readOptions?.offset ?? "-1";
 
   const request = new Request(
@@ -180,6 +185,14 @@ const fetchReadOutcome = Effect.fn("neon_durable_streams.read_events")(function*
   );
 
   const response = yield* sendRequest(runtime.fetchFn, "readEvents", request);
+
+  if (response.status === 400) {
+    return {
+      kind: "invalid_offset" as const,
+      offset,
+      body: response.body,
+    };
+  }
 
   return yield* dispatchStatus<ReadTransportOutcome, DurableStreamTransportError>(response.status, {
     onOk: () =>
@@ -238,6 +251,18 @@ const runReadEvents = (
         return Effect.succeed(outcome.result);
       }
 
+      if (outcome.kind === "invalid_offset") {
+        const detail = truncateErrorBody(outcome.body);
+
+        return Effect.fail(
+          InvalidDurableStreamOffsetError.make({
+            streamId,
+            offset: outcome.offset,
+            message: detail.length > 0 ? detail : `invalid durable stream offset: "${outcome.offset}"`,
+          }),
+        );
+      }
+
       if (outcome.kind === "denied") {
         return Effect.fail(
           DurableStreamAccessDeniedError.make({
@@ -264,6 +289,8 @@ const fetchHeadOutcome = Effect.fn("neon_durable_streams.head")(function* (
   runtime: ClientRuntime,
   streamId: string,
 ) {
+  yield* Effect.annotateCurrentSpan("stream_id", streamId);
+
   const request = new Request(runtime.streamUrl(streamId), {
     method: "HEAD",
     headers: buildHeaders(runtime.baseHeaders),

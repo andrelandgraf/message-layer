@@ -39,6 +39,15 @@ export class InvalidDurableStreamIdError extends Schema.TaggedError<
   message: Schema.String,
 }) {}
 
+export class InvalidDurableStreamOffsetError extends Schema.TaggedError<
+  InvalidDurableStreamOffsetError,
+  { readonly brand: unique symbol }
+>()("InvalidDurableStreamOffsetError", {
+  streamId: Schema.String,
+  offset: Schema.String,
+  message: Schema.String,
+}) {}
+
 export const toTransportErrorMessage = (cause: unknown): string =>
   cause instanceof Error ? cause.message : String(cause);
 

@@ -15,6 +15,7 @@ import {
   DurableStreamNotFoundError,
   DurableStreamTransportError,
   InvalidDurableStreamIdError,
+  InvalidDurableStreamOffsetError,
   createNeonDurableStreamsClient,
   createNeonDurableStreamsTransport,
   migrateNeonDurableStreams,
@@ -438,6 +439,24 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       expect(tail.events).toEqual([]);
       expect(tail.upToDate).toBe(true);
 
+      // Malformed offset from caller fails with InvalidDurableStreamOffsetError (not a transport fault).
+      const badOffsetExit = await Effect.runPromiseExit(
+        aliceClient.readEvents(pubCh, { offset: "garbage" }),
+      );
+
+      expect(Exit.isFailure(badOffsetExit)).toBe(true);
+
+      if (Exit.isFailure(badOffsetExit)) {
+        const err = Cause.squash(badOffsetExit.cause);
+
+        expect(err).toBeInstanceOf(InvalidDurableStreamOffsetError);
+
+        if (err instanceof InvalidDurableStreamOffsetError) {
+          expect(err.streamId).toBe(pubCh);
+          expect(err.offset).toBe("garbage");
+        }
+      }
+
       // Private channel isolation: Bob (same org, not member) and Outsider (other org) get 403.
       const bobClient = createNeonDurableStreamsClient({
         baseUrl: "http://localhost",
@@ -758,6 +777,13 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         return;
       }
 
+      if (req.url?.includes("bad-offset-empty")) {
+        res.statusCode = 400;
+        res.end();
+
+        return;
+      }
+
       if (req.url?.includes("missing-empty")) {
         res.statusCode = 404;
         res.end();
@@ -862,6 +888,15 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       );
 
       expect(denied403Empty.message).toBe("head denied (403)");
+
+      const caughtBadOffsetEmpty = await Effect.runPromise(
+        faultClient.readEvents("bad-offset-empty", { offset: "bogus" }).pipe(
+          Effect.catchTag("InvalidDurableStreamOffsetError", (err) => Effect.succeed(err)),
+        ),
+      );
+
+      expect(caughtBadOffsetEmpty).toBeInstanceOf(InvalidDurableStreamOffsetError);
+      expect((caughtBadOffsetEmpty as InvalidDurableStreamOffsetError).message).toContain("bogus");
 
       const caughtMissingBody = await Effect.runPromise(
         faultClient.readEvents("missing-with-body").pipe(
