@@ -9,7 +9,7 @@ Complete runnable example deploying `message-layer` on Neon's full backend stack
 | **Neon Object Storage** | Two private S3-compatible buckets declared in `neon.ts`: `artifacts` for `message-layer` binary blobs (`S3StorageAdapter`, `forcePathStyle: true`) and `streams` for `@neon/durable-streams` sealed immutable chunks (`createS3ChunkStorage`). |
 | **Neon Durable Streams** | `@neon/durable-streams` mounted at `/v1/stream/streams/<streamId>`, acting as a best-effort post-commit per-process mirror of `message-layer` `DomainEvent`s with `message-layer` privacy authorization on reads and bounded live sessions (`expiresAt`). |
 | **Neon Realtime** | Powers cross-isolate durable-streams live fan-out (`createNeonRealtimeNotifier`) so `live=long-poll` and `live=sse` stream readers wake immediately across serverless isolates while remaining subject to `message-layer` stream authorization and session expiry. |
-| **Neon Auth** | Verifies `Authorization: Bearer <jwt>` tokens against `NEON_AUTH_JWKS_URL` using `jose` (`createRemoteJWKSet` + `jwtVerify`, `EdDSA`/`RS256`/`ES256`, issuer = `new URL(NEON_AUTH_BASE_URL).origin`, required `exp`), auto-provisions Neon Auth subjects in `neon_auth_identities` under a serialized Postgres advisory lock, and bounds stream sessions by `exp`. |
+| **Neon Auth** | Verifies `Authorization: Bearer <jwt>` tokens against `NEON_AUTH_JWKS_URL` using `jose` (`createRemoteJWKSet` + `jwtVerify`, `EdDSA`/`RS256`/`ES256`, issuer = `new URL(NEON_AUTH_BASE_URL).origin`, required `exp`), auto-provisions Neon Auth subjects in `neon_auth_identities` under a transaction-scoped Postgres advisory lock (`pg_advisory_xact_lock`), and bounds stream sessions by `exp`. |
 
 ## Files
 
@@ -18,7 +18,7 @@ Complete runnable example deploying `message-layer` on Neon's full backend stack
 - `src/auth.ts` — `jose` JWKS JWT verifier for Neon Auth bearer tokens.
 - `src/app.ts` — `createNeonBaasApp()` wiring `message-layer`, `@neon/durable-streams`, Object Storage, Realtime live fan-out, Auth middleware, and maintenance.
 - `src/index.ts` — Neon Function entrypoint (`export default { fetch }`) with `attachDatabasePool(pool)`.
-- `src/migrate.ts` — Explicit deploy-time migration runner for `DIRECT_DATABASE_URL` that also idempotently ensures the default `message-layer` org and prints its `orgId`.
+- `src/migrate.ts` — Explicit deploy-time migration runner for `DATABASE_URL_UNPOOLED` (falling back to `DATABASE_URL`) that also idempotently ensures the default `message-layer` org and prints its `orgId`.
 - `src/smoke.ts` — End-to-end smoke script exercising JWT auth, channel/message creation, Durable Streams replay, and maintenance, cleaning up its temporary org and schema on exit.
 
 ## Setup and deploy

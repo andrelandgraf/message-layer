@@ -61,7 +61,7 @@ export type NeonBaasAppOptions = {
   };
   readonly localArtifactsDir?: string;
   readonly realtime?: {
-    readonly url?: string;
+    readonly url: string;
     readonly secret: string;
   };
   readonly cronSecret?: string;
@@ -195,35 +195,51 @@ const createIdentityResolver = (pool: Pool, db: SqlDatabase, service: MessageLay
     return runSerialized(async () => {
       const lockKey = `${orgId}:${subject}`;
       const lockClient = await pool.connect();
+      let txOpen = false;
+      let releaseError: Error | undefined;
 
       try {
-        await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
+        // Transaction-scoped advisory lock stays pinned to one backend connection across PgBouncer
+        // transaction pooling and releases automatically on COMMIT/ROLLBACK.
+        await lockClient.query("BEGIN");
+        txOpen = true;
+        await lockClient.query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))", [lockKey]);
 
-        const locked = await db.query(
-          "SELECT actor_id FROM neon_auth_identities WHERE org_id = ? AND subject = ?",
+        const locked = await lockClient.query<{ actor_id: string }>(
+          "SELECT actor_id FROM neon_auth_identities WHERE org_id = $1 AND subject = $2",
           [orgId, subject],
         );
 
         const lockedMapped = locked.rows[0]?.actor_id;
 
         if (typeof lockedMapped === "string" && lockedMapped.length > 0) {
+          await lockClient.query("COMMIT");
+          txOpen = false;
+
           return lockedMapped;
         }
 
         const newActorId = await service.createActor(orgId, "human", displayName);
 
-        await db.query(
+        await lockClient.query(
           `INSERT INTO neon_auth_identities (org_id, subject, actor_id, created_at)
-           VALUES (?, ?, ?, ?)`,
+           VALUES ($1, $2, $3, $4)`,
           [orgId, subject, newActorId, new Date().toISOString()],
         );
 
+        await lockClient.query("COMMIT");
+        txOpen = false;
+
         return newActorId;
+      } catch (error) {
+        if (txOpen) {
+          await lockClient.query("ROLLBACK").catch(() => undefined);
+        }
+
+        releaseError = error instanceof Error ? error : new Error(String(error));
+        throw error;
       } finally {
-        await lockClient
-          .query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey])
-          .catch(() => undefined);
-        lockClient.release();
+        lockClient.release(releaseError);
       }
     });
   };
@@ -283,7 +299,7 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
       : undefined;
 
   const notifier =
-    options.realtime?.url !== undefined
+    options.realtime !== undefined
       ? createNeonRealtimeNotifier({
           url: options.realtime.url,
           secret: options.realtime.secret,

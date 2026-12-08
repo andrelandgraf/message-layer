@@ -42,10 +42,10 @@ const ensureDefaultOrg = async (
 
 const main = async (): Promise<void> => {
   const connectionString =
-    process.env.DIRECT_DATABASE_URL?.trim() || process.env.DATABASE_URL?.trim();
+    process.env.DATABASE_URL_UNPOOLED?.trim() || process.env.DATABASE_URL?.trim();
 
   if (connectionString === undefined || connectionString.length === 0) {
-    throw new Error("Set DIRECT_DATABASE_URL (or DATABASE_URL) before running migrations");
+    throw new Error("Set DATABASE_URL_UNPOOLED (or DATABASE_URL) before running migrations");
   }
 
   const directPool = new Pool({ connectionString, max: 2 });

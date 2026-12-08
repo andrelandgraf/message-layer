@@ -41,7 +41,17 @@ let appPromise: Promise<NeonBaasApp> | null = null;
 const getApp = async (): Promise<NeonBaasApp> => {
   if (appPromise === null) {
     const jwksUrl = process.env.NEON_AUTH_JWKS_URL?.trim();
+    const realtimeUrl = process.env.NEON_REALTIME_URL?.trim();
     const realtimeSecret = process.env.NEON_REALTIME_SECRET?.trim();
+    const hasRealtimeUrl = realtimeUrl !== undefined && realtimeUrl.length > 0;
+    const hasRealtimeSecret = realtimeSecret !== undefined && realtimeSecret.length > 0;
+
+    if (hasRealtimeUrl !== hasRealtimeSecret) {
+      throw new Error(
+        "NEON_REALTIME_URL and NEON_REALTIME_SECRET must either both be set or both be unset",
+      );
+    }
+
     const streamsEnv = readDurableStreamsEnv(process.env);
 
     appPromise = createNeonBaasApp({
@@ -63,9 +73,9 @@ const getApp = async (): Promise<NeonBaasApp> => {
       allowHeaderPrincipalFallback: process.env.ALLOW_HEADER_PRINCIPAL_FALLBACK === "true",
       objectStorage: streamsEnv.objectStorage,
       realtime:
-        realtimeSecret !== undefined && realtimeSecret.length > 0
+        hasRealtimeUrl && hasRealtimeSecret
           ? {
-              url: process.env.NEON_REALTIME_URL?.trim() || undefined,
+              url: realtimeUrl,
               secret: realtimeSecret,
             }
           : undefined,

@@ -6,6 +6,7 @@ import { Effect } from "effect";
 import { createNeonDurableStreamsClient } from "message-layer/transports/neon-durable-streams";
 import { Pool } from "pg";
 import { createNeonBaasApp } from "./app.js";
+import type { NeonBaasApp } from "./app.js";
 
 const signEd25519Jwt = (
   privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"],
@@ -50,28 +51,30 @@ const main = async (): Promise<void> => {
   const artifactsDir = mkdtempSync(join(tmpdir(), "ml-neon-baas-smoke-"));
   const pool = new Pool({ connectionString, max: 3 });
 
-  const app = await createNeonBaasApp({
-    pool,
-    databaseName: decodeURIComponent(new URL(connectionString).pathname.slice(1)) || "neondb",
-    durableStreamsSchema: smokeSchema,
-    environmentId: "smoke-local",
-    localArtifactsDir: artifactsDir,
-    auth: {
-      jwksUrl: `${baseUrl}/.well-known/jwks.json`,
-      issuer,
-      fetch: async () => Response.json({ keys: [publicJwk] }),
-    },
-    realtime: {
-      url: "wss://smoke.realtime.local",
-      secret: realtimeSecret,
-    },
-    cronSecret,
-  });
-
+  let app: NeonBaasApp | null = null;
   let orgId: string | null = null;
   let adminActorId: string | null = null;
+  let runError: unknown;
 
   try {
+    app = await createNeonBaasApp({
+      pool,
+      databaseName: decodeURIComponent(new URL(connectionString).pathname.slice(1)) || "neondb",
+      durableStreamsSchema: smokeSchema,
+      environmentId: "smoke-local",
+      localArtifactsDir: artifactsDir,
+      auth: {
+        jwksUrl: `${baseUrl}/.well-known/jwks.json`,
+        issuer,
+        fetch: async () => Response.json({ keys: [publicJwk] }),
+      },
+      realtime: {
+        url: "wss://smoke.realtime.local",
+        secret: realtimeSecret,
+      },
+      cronSecret,
+    });
+
     orgId = await app.service.createOrg("Neon BaaS Smoke Org");
     adminActorId = await app.service.createActor(orgId, "human", "Smoke Admin");
 
@@ -149,24 +152,68 @@ const main = async (): Promise<void> => {
         2,
       ),
     );
+  } catch (error) {
+    runError = error;
+    throw error;
   } finally {
-    if (orgId !== null && adminActorId !== null) {
-      await app.db
-        .query("DELETE FROM neon_auth_identities WHERE org_id = ?", [orgId])
-        .catch(() => undefined);
-      await app.service
-        .deleteOrg(
-          { orgId, actorId: adminActorId, scopes: ["org:admin"], provider: "smoke" },
-          orgId,
-        )
-        .catch(() => undefined);
-      await app.transport.flush().catch(() => undefined);
+    const cleanupErrors: unknown[] = [];
+
+    const runCleanup = async (step: () => Promise<void> | void): Promise<void> => {
+      try {
+        await step();
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+    };
+
+    if (app !== null && orgId !== null) {
+      const createdOrgId = orgId;
+      const activeApp = app;
+
+      await runCleanup(async () => {
+        await activeApp.db.query("DELETE FROM neon_auth_identities WHERE org_id = ?", [
+          createdOrgId,
+        ]);
+      });
+
+      await runCleanup(async () => {
+        const deleterActorId =
+          adminActorId ?? (await activeApp.service.createActor(createdOrgId, "human", "Cleanup"));
+
+        await activeApp.service.deleteOrg(
+          { orgId: createdOrgId, actorId: deleterActorId, scopes: ["org:admin"], provider: "smoke" },
+          createdOrgId,
+        );
+      });
+
+      await runCleanup(async () => {
+        await activeApp.transport.flush();
+      });
     }
 
-    await app.close();
-    await pool.query(`DROP SCHEMA IF EXISTS "${smokeSchema}" CASCADE`).catch(() => undefined);
-    await pool.end();
-    rmSync(artifactsDir, { recursive: true, force: true });
+    if (app !== null) {
+      const activeApp = app;
+
+      await runCleanup(async () => {
+        await activeApp.close();
+      });
+    }
+
+    await runCleanup(async () => {
+      await pool.query(`DROP SCHEMA IF EXISTS "${smokeSchema}" CASCADE`);
+    });
+
+    await runCleanup(async () => {
+      await pool.end();
+    });
+
+    await runCleanup(() => {
+      rmSync(artifactsDir, { recursive: true, force: true });
+    });
+
+    if (cleanupErrors.length > 0 && runError === undefined) {
+      throw new AggregateError(cleanupErrors, "Neon BaaS smoke cleanup failed");
+    }
   }
 };
 

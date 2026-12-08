@@ -17,12 +17,12 @@
     "@neon/functions": "^0.11.0",
     "effect": "4.2.0",
     "jose": "^6.2.19",
-    "message-layer": "file:../..",
+    "message-layer": "link:../..",
     "pg": "^8.20.0"
   },
   "devDependencies": {
     "@types/node": "22.16.5",
-    "@types/pg": "^8.20.0",
+    "@types/pg": "8.20.0",
     "tsx": "4.20.3",
     "typescript": "5.8.3"
   },

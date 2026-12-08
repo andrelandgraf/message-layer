@@ -16,46 +16,194 @@ import type { Principal } from "../../src/types.js";
 import { startLocalPostgresServer } from "../helpers/pg-wire-pglite.js";
 
 type StreamOp =
-  | { readonly kind: "appendBatch"; readonly channel: "pub" | "priv"; readonly texts: readonly string[] }
-  | { readonly kind: "read"; readonly actor: "alice" | "bob" | "outsider"; readonly channel: "pub" | "priv" }
+  | {
+      readonly kind: "appendBatch";
+      readonly channel: "pub" | "priv";
+      readonly texts: readonly string[];
+    }
+  | {
+      readonly kind: "read";
+      readonly actor: "alice" | "bob" | "outsider";
+      readonly channel: "pub" | "priv";
+    }
   | { readonly kind: "addBobToPriv" }
   | { readonly kind: "removeBobFromPriv" }
   | { readonly kind: "deletePubChannel" };
 
-type MirrorReport = {
-  readonly orderViolation: boolean;
-  readonly privacyViolation: boolean;
-  readonly unauthorizedNon403: boolean;
-  readonly deletedStreamRemained: boolean;
+type ReadStepOutcome = {
+  readonly kind: "read";
+  readonly opIndex: number;
+  readonly actor: "alice" | "bob" | "outsider";
+  readonly channel: "pub" | "priv";
+  readonly status: number;
+  readonly seqs: readonly number[];
 };
 
-const EXPECTED_REPORT: MirrorReport = {
-  orderViolation: false,
-  privacyViolation: false,
-  unauthorizedNon403: false,
-  deletedStreamRemained: false,
+type DeleteStepOutcome = {
+  readonly kind: "delete";
+  readonly opIndex: number;
+  readonly remainingPaths: readonly string[];
 };
 
-const corruptPrivacyTrace = (observations: readonly Observation[]): readonly Observation[] =>
-  observations.map((obs) =>
-    obs.checkpoint === "mirror"
-      ? { ...obs, value: { ...EXPECTED_REPORT, privacyViolation: true } }
-      : obs,
-  );
+type StepOutcome = ReadStepOutcome | DeleteStepOutcome;
 
-const corruptOrderTrace = (observations: readonly Observation[]): readonly Observation[] =>
-  observations.map((obs) =>
-    obs.checkpoint === "mirror"
-      ? { ...obs, value: { ...EXPECTED_REPORT, orderViolation: true } }
-      : obs,
-  );
+const simulateModel = (ops: readonly StreamOp[]): readonly StepOutcome[] => {
+  const counts: Record<"pub" | "priv", number> = { pub: 0, priv: 0 };
+  const aliceReadUpTo: Record<"pub" | "priv", number> = { pub: 0, priv: 0 };
+  let bobInPriv = false;
+  let pubDeleted = false;
+  const outcomes: StepOutcome[] = [];
 
-const corruptDeleteTrace = (observations: readonly Observation[]): readonly Observation[] =>
-  observations.map((obs) =>
-    obs.checkpoint === "mirror"
-      ? { ...obs, value: { ...EXPECTED_REPORT, deletedStreamRemained: true } }
-      : obs,
-  );
+  for (let i = 0; i < ops.length; i += 1) {
+    const op = ops[i];
+    const opIndex = i + 1;
+
+    if (op === undefined) {
+      continue;
+    }
+
+    if (op.kind === "appendBatch") {
+      if (op.channel === "pub" && pubDeleted) {
+        continue;
+      }
+
+      counts[op.channel] += op.texts.length;
+    } else if (op.kind === "addBobToPriv") {
+      bobInPriv = true;
+    } else if (op.kind === "removeBobFromPriv") {
+      bobInPriv = false;
+    } else if (op.kind === "deletePubChannel") {
+      if (!pubDeleted) {
+        pubDeleted = true;
+        outcomes.push({
+          kind: "delete",
+          opIndex,
+          remainingPaths: [],
+        });
+      }
+    } else {
+      if (op.channel === "pub" && pubDeleted) {
+        continue;
+      }
+
+      const canRead =
+        op.actor === "alice" || (op.actor === "bob" && (op.channel === "pub" || bobInPriv));
+
+      if (!canRead) {
+        outcomes.push({
+          kind: "read",
+          opIndex,
+          actor: op.actor,
+          channel: op.channel,
+          status: 403,
+          seqs: [],
+        });
+      } else if (op.actor === "alice") {
+        const start = aliceReadUpTo[op.channel] + 1;
+        const end = counts[op.channel];
+        const seqs: number[] = [];
+
+        for (let seq = start; seq <= end; seq += 1) {
+          seqs.push(seq);
+        }
+
+        aliceReadUpTo[op.channel] = end;
+        outcomes.push({
+          kind: "read",
+          opIndex,
+          actor: op.actor,
+          channel: op.channel,
+          status: 200,
+          seqs,
+        });
+      } else {
+        const seqs = Array.from({ length: counts[op.channel] }, (_, idx) => idx + 1);
+
+        outcomes.push({
+          kind: "read",
+          opIndex,
+          actor: op.actor,
+          channel: op.channel,
+          status: 200,
+          seqs,
+        });
+      }
+    }
+  }
+
+  return outcomes;
+};
+
+const isStepOutcome = (value: unknown): value is StepOutcome =>
+  typeof value === "object" &&
+  value !== null &&
+  "kind" in value &&
+  (value.kind === "read" || value.kind === "delete");
+
+const corruptPrivacyTrace = (observations: readonly Observation[]): readonly Observation[] => {
+  let mutated = false;
+
+  return observations.map((obs) => {
+    if (
+      !mutated &&
+      obs.checkpoint === "step" &&
+      isStepOutcome(obs.value) &&
+      obs.value.kind === "read" &&
+      obs.value.status === 403
+    ) {
+      mutated = true;
+
+      return { ...obs, value: { ...obs.value, status: 200, seqs: [1] } };
+    }
+
+    return obs;
+  });
+};
+
+const corruptOrderTrace = (observations: readonly Observation[]): readonly Observation[] => {
+  let mutated = false;
+
+  return observations.map((obs) => {
+    if (
+      !mutated &&
+      obs.checkpoint === "step" &&
+      isStepOutcome(obs.value) &&
+      obs.value.kind === "read" &&
+      obs.value.status === 200 &&
+      obs.value.seqs.length > 0
+    ) {
+      mutated = true;
+
+      const mutatedSeqs =
+        obs.value.seqs.length > 1
+          ? [...obs.value.seqs].reverse()
+          : obs.value.seqs.slice(0, obs.value.seqs.length - 1);
+
+      return { ...obs, value: { ...obs.value, seqs: mutatedSeqs } };
+    }
+
+    return obs;
+  });
+};
+
+const corruptDeleteTrace = (observations: readonly Observation[]): readonly Observation[] => {
+  let mutated = false;
+
+  return observations.map((obs) => {
+    if (
+      !mutated &&
+      obs.checkpoint === "step" &&
+      isStepOutcome(obs.value) &&
+      obs.value.kind === "delete"
+    ) {
+      mutated = true;
+
+      return { ...obs, value: { ...obs.value, remainingPaths: ["streams/pub"] } };
+    }
+
+    return obs;
+  });
+};
 
 const opArb = oneof<StreamOp[]>(
   record({
@@ -81,7 +229,8 @@ oracleProperty({
       "enforce dynamic private-channel membership and cross-org isolation with HTTP 403, and delete mirrored streams on channel deletion.",
     authority:
       "src/transports/neon-durable-streams/adapter.ts, src/transports/neon-durable-streams/mirror.ts, src/transports/neon-durable-streams/protocol.ts",
-    limits: "Single-session PGlite over pg-wire (max: 1); tests mirror queue FIFO ordering, offset resumability, privacy, and deletion cleanup.",
+    limits:
+      "Single-session PGlite over pg-wire (max: 1); tests mirror queue FIFO ordering, offset resumability, privacy, and deletion cleanup.",
   },
   owns: [
     "src/transports/neon-durable-streams/adapter.ts",
@@ -133,15 +282,10 @@ oracleProperty({
     ],
     bases: 1,
   },
-  model: () => EXPECTED_REPORT,
+  model: simulateModel,
   driver: async (ops, observe) => {
     const pgServer = await startLocalPostgresServer();
     const pool = new Pool({ connectionString: pgServer.connectionString, max: 1 });
-
-    let orderViolation = false;
-    let privacyViolation = false;
-    let unauthorizedNon403 = false;
-    let deletedStreamRemained = false;
 
     try {
       await Effect.runPromise(
@@ -208,19 +352,20 @@ oracleProperty({
           }),
         };
 
-        const expectedCounts = { pub: 0, priv: 0 };
         const savedOffsets: Record<"pub" | "priv", string | undefined> = {
           pub: undefined,
           priv: undefined,
         };
-        const seenSeqs: Record<"pub" | "priv", number[]> = { pub: [], priv: [] };
-        let bobInPriv = false;
         let bobWasGranted = false;
         let pubDeleted = false;
-        let opIndex = 0;
 
-        for (const op of ops) {
-          opIndex += 1;
+        for (let i = 0; i < ops.length; i += 1) {
+          const op = ops[i];
+          const opIndex = i + 1;
+
+          if (op === undefined) {
+            continue;
+          }
 
           if (op.kind === "appendBatch") {
             if (op.channel === "pub" && pubDeleted) {
@@ -237,15 +382,11 @@ oracleProperty({
                 }),
               ),
             );
-
-            expectedCounts[op.channel] += op.texts.length;
           } else if (op.kind === "addBobToPriv") {
             await service.addChannelMember(principals.alice, channels.priv, bobId);
-            bobInPriv = true;
             bobWasGranted = true;
           } else if (op.kind === "removeBobFromPriv") {
             await service.removeChannelMember(principals.alice, channels.priv, bobId);
-            bobInPriv = false;
 
             if (bobWasGranted) {
               observe("reach", "bob-granted-and-revoked");
@@ -261,9 +402,11 @@ oracleProperty({
                 [`streams/${channels.pub}`],
               );
 
-              if (remaining.rows.length > 0) {
-                deletedStreamRemained = true;
-              }
+              observe("step", {
+                kind: "delete",
+                opIndex,
+                remainingPaths: remaining.rows.map((row) => row.path),
+              } satisfies DeleteStepOutcome);
 
               observe("reach", "deleted-channel-cleaned");
             }
@@ -275,10 +418,6 @@ oracleProperty({
             await transport.flush();
 
             const streamId = channels[op.channel];
-            const canRead =
-              op.actor === "alice" ||
-              (op.actor === "bob" && (op.channel === "pub" || bobInPriv));
-
             const resumed = op.actor === "alice" && savedOffsets[op.channel] !== undefined;
 
             const exit = await Effect.runPromiseExit(
@@ -288,68 +427,52 @@ oracleProperty({
               ),
             );
 
-            if (!canRead) {
-              if (Exit.isSuccess(exit)) {
-                privacyViolation = true;
-              } else {
-                const err = Cause.squash(exit.cause);
+            if (Exit.isFailure(exit)) {
+              const err = Cause.squash(exit.cause);
+              const status =
+                err instanceof DurableStreamTransportError && err.status !== undefined
+                  ? err.status
+                  : -1;
 
-                if (!(err instanceof DurableStreamTransportError) || err.status !== 403) {
-                  unauthorizedNon403 = true;
-                }
-              }
+              observe("step", {
+                kind: "read",
+                opIndex,
+                actor: op.actor,
+                channel: op.channel,
+                status,
+                seqs: [],
+              } satisfies ReadStepOutcome);
 
-              if (op.actor === "outsider") {
-                observe("reach", "outsider-denied-403");
-              } else {
-                observe("reach", "private-denied-403");
+              if (status === 403) {
+                observe(
+                  "reach",
+                  op.actor === "outsider" ? "outsider-denied-403" : "private-denied-403",
+                );
               }
-            } else if (Exit.isFailure(exit)) {
-              orderViolation = true;
             } else {
               if (resumed) {
                 observe("reach", "resumed-offset-read");
               }
 
-              const appendedEvents = exit.value.events.filter(
-                (evt) => evt.type === "message.appended",
-              );
+              const seqs = exit.value.events
+                .filter((evt) => evt.type === "message.appended" && evt.streamSeq !== null)
+                .map((evt) => evt.streamSeq as number);
 
-              if (op.actor === "alice") {
-                for (const evt of appendedEvents) {
-                  if (evt.streamSeq !== null) {
-                    seenSeqs[op.channel].push(evt.streamSeq);
-                  }
-                }
-
-                if (exit.value.nextOffset !== null) {
-                  savedOffsets[op.channel] = exit.value.nextOffset;
-                }
-
-                const expected = Array.from(
-                  { length: expectedCounts[op.channel] },
-                  (_, i) => i + 1,
-                );
-
-                if (
-                  seenSeqs[op.channel].length !== expected.length ||
-                  seenSeqs[op.channel].some((seq, i) => seq !== expected[i])
-                ) {
-                  orderViolation = true;
-                }
-              } else if (appendedEvents.length !== expectedCounts[op.channel]) {
-                orderViolation = true;
+              if (op.actor === "alice" && exit.value.nextOffset !== null) {
+                savedOffsets[op.channel] = exit.value.nextOffset;
               }
+
+              observe("step", {
+                kind: "read",
+                opIndex,
+                actor: op.actor,
+                channel: op.channel,
+                status: 200,
+                seqs,
+              } satisfies ReadStepOutcome);
             }
           }
         }
-
-        observe("mirror", {
-          orderViolation,
-          privacyViolation,
-          unauthorizedNon403,
-          deletedStreamRemained,
-        } satisfies MirrorReport);
       } finally {
         await transport.close();
         await service.dispose();
@@ -360,13 +483,15 @@ oracleProperty({
     }
   },
   check: (_plan, observations, expected) => {
-    const actual = observations.find((o) => o.checkpoint === "mirror")?.value;
+    const actual = observations
+      .filter((obs) => obs.checkpoint === "step")
+      .map((obs) => obs.value);
 
-    return differs("mirror", "ml-neon-durable-streams", actual, expected) ?? pass;
+    return differs("steps", "ml-neon-durable-streams", actual, expected) ?? pass;
   },
   calibrations: [
     {
-      name: "catches unauthorized private-channel read allowed",
+      name: "catches unauthorized private-channel read returning 200",
       law: "ml-neon-durable-streams",
       history: {
         constructed:
@@ -375,7 +500,7 @@ oracleProperty({
       corrupt: corruptPrivacyTrace,
     },
     {
-      name: "catches reordered or missing mirrored events",
+      name: "catches reordered or dropped mirrored events",
       law: "ml-neon-durable-streams",
       history: {
         constructed:
