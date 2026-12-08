@@ -718,6 +718,14 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     const reader = makePrincipal(orgId, actorId);
     const channelId = await service.createChannel(reader, "ext", "public");
 
+    // Reject plugin basePaths outside /v1/ so stream routes cannot bypass message-layer auth plugins.
+    expect(() => neonDurableStreamsPlugin({ basePath: "/streams" })).toThrow(
+      /must start with "\/v1\/"/u,
+    );
+    expect(() => neonDurableStreamsPlugin({ basePath: "/v1" })).toThrow(
+      /must start with "\/v1\/"/u,
+    );
+
     // Transport created WITHOUT subscribing to bus before channel creation so stream does not yet exist in ds_ext -> head returns 404 -> { exists: false }.
     const transport = createNeonDurableStreamsTransport({
       pool,
@@ -1847,6 +1855,71 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           expect(slowFrames).toHaveLength(2);
         } finally {
           await slowMirrorer.dispose();
+        }
+
+        // Verify per-stream queue cap prevents one noisy stream from starving another org's stream.
+        const perStreamReports: Error[] = [];
+        const quietStreamHits: string[] = [];
+        let releaseNoisy!: () => void;
+
+        const noisyGate = new Promise<void>((resolve) => {
+          releaseNoisy = resolve;
+        });
+
+        const perStreamMirrorer = createStreamMirrorer({
+          server: {
+            fetch: async (request: Request): Promise<Response> => {
+              if (request.url.includes("noisy-stream")) {
+                await noisyGate;
+              } else {
+                quietStreamHits.push(request.url);
+              }
+
+              return new Response(null, { status: 204 });
+            },
+          },
+          internalRequests: new WeakMap(),
+          basePath: "/v1/stream",
+          onFailure: (err) => {
+            perStreamReports.push(err);
+          },
+          maxPendingActions: 4,
+          maxPendingActionsPerStream: 2,
+          maxConcurrency: 2,
+        });
+
+        try {
+          const noisyBurst = [1, 2, 3, 4].map((seq) =>
+            perStreamMirrorer.enqueueMirror({
+              type: "message.appended",
+              payload: { n: seq },
+              orgId,
+              streamId: "noisy-stream",
+              streamSeq: seq,
+              createdAt: "2026-12-07T00:00:00.000Z",
+            }),
+          );
+
+          await perStreamMirrorer.enqueueMirror({
+            type: "message.appended",
+            payload: { n: 1 },
+            orgId: "other-org",
+            streamId: "quiet-stream",
+            streamSeq: 1,
+            createdAt: "2026-12-07T00:00:00.000Z",
+          });
+
+          expect(quietStreamHits).toHaveLength(1);
+          expect(
+            perStreamReports.filter((err) =>
+              err.message.includes("stream mirror queue full (2 pending)"),
+            ),
+          ).toHaveLength(2);
+
+          releaseNoisy();
+          await Promise.all(noisyBurst);
+        } finally {
+          await perStreamMirrorer.dispose();
         }
 
         // Verify client spans record Success on caller 403 and Failure on server 500.

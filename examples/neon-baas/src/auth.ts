@@ -79,20 +79,23 @@ const extractScopes = (payload: Record<string, unknown>): readonly string[] => {
 
 const isInvalidTokenError = (error: unknown): boolean =>
   error instanceof errors.JWKSNoMatchingKey ||
+  error instanceof errors.JWKSMultipleMatchingKeys ||
   error instanceof errors.JWSInvalid ||
   error instanceof errors.JWSSignatureVerificationFailed ||
   error instanceof errors.JWTExpired ||
   error instanceof errors.JWTClaimValidationFailed ||
   error instanceof errors.JWTInvalid ||
-  error instanceof errors.JOSEAlgNotAllowed;
+  error instanceof errors.JOSEAlgNotAllowed ||
+  error instanceof errors.JOSENotSupported;
 
 export const createNeonAuthVerifier = (options: NeonAuthVerifierOptions): NeonAuthVerifier => {
+  const customFetcher = options.fetch;
   const jwks = createRemoteJWKSet(new URL(options.jwksUrl), {
     cooldownDuration: options.refreshCooldownMs ?? 30_000,
-    ...(options.fetch === undefined
+    ...(customFetcher === undefined
       ? {}
       : {
-          [customFetch]: async (url: string) => options.fetch!(url),
+          [customFetch]: async (url: string) => customFetcher(url),
         }),
   });
 

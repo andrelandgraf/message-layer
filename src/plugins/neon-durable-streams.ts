@@ -92,6 +92,13 @@ export const neonDurableStreamsPlugin = (
   options?: NeonDurableStreamsPluginOptions,
 ): NeonDurableStreamsServerPlugin => {
   const basePath = normalizeBasePath(options?.basePath);
+
+  if (!basePath.startsWith("/v1/")) {
+    throw new Error(
+      `neon-durable-streams plugin basePath must start with "/v1/" to stay behind message-layer auth (received "${basePath}")`,
+    );
+  }
+
   const autoMigrate = options?.autoMigrate ?? false;
 
   let transport: NeonDurableStreamsTransport | null = null;

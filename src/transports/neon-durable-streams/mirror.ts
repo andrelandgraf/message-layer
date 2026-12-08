@@ -17,6 +17,8 @@ import { createProducerRegistry } from "./producer.js";
 import type { ProducerContext, ProducerRegistry } from "./producer.js";
 import { resolveMirrorActions, toDurableStreamPath } from "./protocol.js";
 import type { MirrorAction } from "./protocol.js";
+import { createBoundedKeyedQueue } from "./queue.js";
+import type { BoundedKeyedQueue } from "./queue.js";
 
 export const INTERNAL_MIRROR_SUBJECT = "__message_layer_internal_mirror__";
 
@@ -26,6 +28,7 @@ const DEFAULT_RETRY_MAX_DELAY_MS = 5000;
 const DEFAULT_RETRY_WINDOW_MS = 30_000;
 const DEFAULT_MAX_PRODUCER_CURSORS = 4096;
 const DEFAULT_MAX_PENDING_ACTIONS = 1024;
+const DEFAULT_MAX_PENDING_ACTIONS_PER_STREAM = 64;
 const DEFAULT_MIRROR_CONCURRENCY = 2;
 
 class RetryableMirrorError extends Schema.TaggedError<
@@ -60,6 +63,7 @@ type MirrorDependencies = {
   readonly retryWindowMs?: number;
   readonly maxProducerCursors?: number;
   readonly maxPendingActions?: number;
+  readonly maxPendingActionsPerStream?: number;
   readonly maxConcurrency?: number;
   readonly tracer?: Tracer.Tracer;
 };
@@ -287,11 +291,11 @@ const runActionSafely = async (
 
 const awaitDrain = (
   inFlightMirrors: ReadonlySet<Promise<void>>,
-  streamQueues: ReadonlyMap<string, Promise<void>>,
+  queue: BoundedKeyedQueue,
   deadlineMs: number | undefined,
 ): Effect.Effect<boolean> => {
   const drain = Effect.promise(async () => {
-    await Promise.all([...inFlightMirrors, ...streamQueues.values()]);
+    await Promise.all([...inFlightMirrors, ...queue.getActivePromises()]);
   });
 
   if (deadlineMs === undefined) {
@@ -366,53 +370,24 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
   );
 
   const producers = createProducerRegistry(deps.maxProducerCursors ?? DEFAULT_MAX_PRODUCER_CURSORS);
-  const maxPendingActions = deps.maxPendingActions ?? DEFAULT_MAX_PENDING_ACTIONS;
   const semaphore = Semaphore.makeUnsafe(deps.maxConcurrency ?? DEFAULT_MIRROR_CONCURRENCY);
   const actionCtx: MirrorActionContext = { deps, producers, semaphore };
-  const streamQueues = new Map<string, Promise<void>>();
   const inFlightMirrors = new Set<Promise<void>>();
-  let pendingActions = 0;
-  let abandoned = false;
+
+  const queue = createBoundedKeyedQueue({
+    maxTotal: deps.maxPendingActions ?? DEFAULT_MAX_PENDING_ACTIONS,
+    maxPerKey: deps.maxPendingActionsPerStream ?? DEFAULT_MAX_PENDING_ACTIONS_PER_STREAM,
+    onRejected: (message) => {
+      reportFailure(deps, message);
+    },
+  });
 
   const enqueueAction = async (action: MirrorAction, event: DomainEvent): Promise<void> => {
-    if (abandoned) {
-      return;
-    }
-
-    if (pendingActions >= maxPendingActions) {
-      reportFailure(
-        deps,
-        `[neon-durable-streams] mirror queue full (${maxPendingActions} pending); dropping ${action.kind} for ${action.streamId}`,
-      );
-
-      return;
-    }
-
-    pendingActions += 1;
-    const queueKey = `${event.orgId}:${action.streamId}`;
-    const previous = streamQueues.get(queueKey) ?? Promise.resolve();
-
-    const next = previous.then(async () =>
-      runActionSafely(action.streamId, deps, async () => {
-        if (abandoned) {
-          return;
-        }
-
+    await queue.enqueue(`${event.orgId}:${action.streamId}`, `${action.kind} for ${action.streamId}`, async () => {
+      await runActionSafely(action.streamId, deps, async () => {
         await runtime.runPromise(buildActionEffect(actionCtx, action, event));
-      }),
-    );
-
-    const tracked = next.finally(() => {
-      pendingActions -= 1;
-
-      if (streamQueues.get(queueKey) === tracked) {
-        streamQueues.delete(queueKey);
-      }
+      });
     });
-
-    streamQueues.set(queueKey, tracked);
-
-    await tracked;
   };
 
   const enqueueMirror = async (event: DomainEvent): Promise<void> => {
@@ -439,22 +414,20 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
   return {
     enqueueMirror,
     flush: async (deadlineMs?: number) => {
-      const drained = await runtime.runPromise(
-        awaitDrain(inFlightMirrors, streamQueues, deadlineMs),
-      );
+      const drained = await runtime.runPromise(awaitDrain(inFlightMirrors, queue, deadlineMs));
 
       if (!drained) {
-        abandoned = true;
+        queue.abandon();
         reportFailure(
           deps,
-          `[neon-durable-streams] mirror flush exceeded ${deadlineMs}ms deadline; abandoning ${streamQueues.size} pending stream(s)`,
+          `[neon-durable-streams] mirror flush exceeded ${deadlineMs}ms deadline; abandoning ${queue.getPendingKeyCount()} pending stream(s)`,
         );
       }
 
       return drained;
     },
     dispose: async () => {
-      abandoned = true;
+      queue.abandon();
       await runtime.dispose();
     },
   };

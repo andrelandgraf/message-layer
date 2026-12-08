@@ -336,6 +336,32 @@ describe("e2e: examples/neon-baas full stack", () => {
       expect(rotatedReplayRes.status).toBe(200);
       expect(jwksFetchCount).toBeGreaterThanOrEqual(2);
 
+      // Crafted JWT with unsupported `crit` header returns 401 (never 503 auth_unavailable).
+      const critHeader = Buffer.from(
+        JSON.stringify({ alg: "EdDSA", kid: "k-ed-1", crit: ["x"], x: 1 }),
+      ).toString("base64url");
+
+      const critPayload = Buffer.from(
+        JSON.stringify({
+          sub: "neon_user_alice_001",
+          iss: issuer,
+          aud: audience,
+          exp: Math.floor(Date.now() / 1000) + 300,
+        }),
+      ).toString("base64url");
+
+      const critSig = sign(null, Buffer.from(`${critHeader}.${critPayload}`, "utf8"), edPair.privateKey).toString(
+        "base64url",
+      );
+
+      const critRes = await app.fetch(
+        new Request("http://neon.local/v1/channels", {
+          headers: { authorization: `Bearer ${critHeader}.${critPayload}.${critSig}` },
+        }),
+      );
+
+      expect(critRes.status).toBe(401);
+
       // Upstream JWKS failure surfaces as 503 (never silent 401) on both /v1/* and /v1/stream/*.
       jwksMode = "error";
       const unknownKidToken = signJwt("EdDSA", edPair.privateKey, "k-unknown-99", {
