@@ -311,6 +311,73 @@ type MessageRecord = {
 };
 ```
 
+#### `queryMessages(options?: QueryMessagesOptions): Promise<QueryMessagesResult>`
+
+Query messages across all readable streams in the org with composable filters and keyset pagination.
+
+```typescript
+// Pull unread mentions and owned command invocations for an agent or factory
+const page = await client.queryMessages({
+  unread: "ack",
+  targetActorId: agentActorId,
+  excludeSelf: true,
+  limit: 100,
+});
+
+for (const message of page.messages) {
+  // process message, then advance cursor on message.streamId
+}
+```
+
+```typescript
+type QueryMessagesOptions = {
+  unread?: "seen" | "ack";
+  scope?: "readable" | "member";
+  streamIds?: readonly string[];
+  channelId?: string;
+  streamTypes?: readonly ("channel" | "thread")[];
+  authorActorId?: string;
+  excludeActorId?: string;
+  excludeSelf?: boolean;
+  partTypes?: readonly MessagePartType[];
+  mentionedActorId?: string;
+  commandOwnerActorId?: string;
+  commandName?: string;
+  targetActorId?: string;
+  since?: string;
+  until?: string;
+  includeRedacted?: boolean;
+  order?: "asc" | "desc";
+  cursor?: string;
+  limit?: number;
+};
+
+type QueriedMessageRecord = MessageRecord & {
+  streamId: string;
+  streamType: "channel" | "thread";
+  channelId: string;
+};
+
+type QueryMessagesResult = {
+  messages: QueriedMessageRecord[];
+  nextCursor: string | null;
+  hasMore: boolean;
+};
+```
+
+#### `getUnreadSummary(options?: UnreadSummaryOptions): Promise<UnreadSummaryResult>`
+
+Fetch per-stream unread counts across readable streams without loading message bodies. Accepts the same filter fields as `queryMessages` plus `unread?: "seen" | "ack"` (default `"seen"`) and `limit?: number` (default `100`, max `500`).
+
+```typescript
+const summary = await client.getUnreadSummary({
+  unread: "ack",
+  targetActorId: agentActorId,
+  excludeSelf: true,
+});
+// { unread: "ack", totalUnread: 3, totalStreams: 2, streams: [...] }
+```
+
 #### `redactMessage(messageId: string, reason?: string): Promise<void>`
 
 ---

@@ -163,6 +163,86 @@ List threads in a channel.
 
 ## Messages
 
+### `GET /v1/messages`
+
+Query messages across all streams readable by the principal in the principal's org, ordered globally by `(createdAt, id)`. Streams that do not exist, belong to another org, or are not readable by the principal yield no rows.
+
+**Query**
+| Param               | Type                                        | Default      | Description |
+|---------------------|---------------------------------------------|--------------|-------------|
+| unread              | `"seen"` \| `"ack"`                         | (all)        | Restrict to messages with `streamSeq > cursor.lastSeenSeq` (`"seen"`) or `streamSeq > cursor.lastAckSeq` (`"ack"`). Missing cursors default to `0`. Appending a message does not advance the author's cursor. |
+| scope               | `"readable"` \| `"member"`                  | `"readable"` | `"readable"` includes public streams and streams in channels the principal joined; `"member"` restricts to channels the principal joined and their threads. |
+| streamId            | string (repeatable, max 100)                | (all)        | Restrict to specific channel or thread IDs. |
+| channelId           | string                                      | (all)        | Restrict to a single channel and its threads. |
+| streamType          | `"channel"` \| `"thread"` (repeatable)      | (both)       | Restrict to channel streams, thread streams, or both. |
+| authorActorId       | string                                      | (all)        | Only messages authored by this actor. |
+| excludeActorId      | string                                      | (none)       | Exclude messages authored by this actor. |
+| excludeSelf         | `"true"` \| `"false"`                       | `"false"`    | Exclude messages authored by the requesting principal. |
+| partType            | `MessagePartType` (repeatable)              | (all)        | Require at least one part of any listed type. |
+| mentionedActorId    | string                                      | (all)        | Require a `mention` part targeting this actor. |
+| commandOwnerActorId | string                                      | (all)        | Require a `command` part owned by this actor. |
+| commandName         | string                                      | (all)        | Require a `command` part with this canonical command name (`owner:` prefix stripped if present). Combined with `commandOwnerActorId`, both predicates must match the same command part. |
+| targetActorId       | string                                      | (all)        | Require a `mention` targeting this actor or a `command` owned by this actor. Privacy still applies: non-member command owners do not see messages in private channels. |
+| since               | ISO-8601 timestamp                          | (none)       | Inclusive lower bound on `createdAt` (normalized to UTC). |
+| until               | ISO-8601 timestamp                          | (none)       | Inclusive upper bound on `createdAt` (normalized to UTC). |
+| includeRedacted     | `"true"` \| `"false"`                       | `"false"`    | Include redacted tombstones (`parts: []`). Redacted messages have no parts or targets and do not match part or target filters. |
+| order               | `"asc"` \| `"desc"`                         | `"asc"`      | Sort direction on `(createdAt, id)`. For strict per-stream `streamSeq` order inside one stream, use `GET /v1/streams/:streamId/messages`. |
+| cursor              | string                                      | (none)       | Opaque pagination cursor from `nextCursor`. Must match `order`. |
+| limit               | integer (`1..500`)                          | `50`         | Max messages to return per page. |
+
+**Response** `200`
+```json
+{
+  "messages": [
+    {
+      "id": "...",
+      "streamId": "...",
+      "streamType": "channel",
+      "channelId": "...",
+      "streamSeq": 3,
+      "actorId": "...",
+      "createdAt": "...",
+      "redacted": false,
+      "redactedAt": null,
+      "parts": [{ "index": 0, "type": "mention", "payload": { "actorId": "..." } }]
+    }
+  ],
+  "nextCursor": "eyJjcmVhdGVkQXQiOi...",
+  "hasMore": true
+}
+```
+
+### `GET /v1/unread`
+
+Return per-stream unread counts across streams readable by the principal without transferring message bodies. Accepts the same filter parameters as `GET /v1/messages` (`scope`, `streamId`, `channelId`, `streamType`, `authorActorId`, `excludeActorId`, `excludeSelf`, `partType`, `mentionedActorId`, `commandOwnerActorId`, `commandName`, `targetActorId`, `since`, `until`, `includeRedacted`), plus:
+
+| Param  | Type               | Default  | Description |
+|--------|--------------------|----------|-------------|
+| unread | `"seen"` \| `"ack"` | `"seen"` | Watermark column to compare `streamSeq` against. |
+| limit  | integer (`1..500`) | `100`    | Max streams returned in `streams` (ordered by `latestCreatedAt` desc, `streamId` asc). `totalUnread` and `totalStreams` reflect all matching unread streams. |
+
+**Response** `200`
+```json
+{
+  "unread": "ack",
+  "totalUnread": 5,
+  "totalStreams": 2,
+  "streams": [
+    {
+      "streamId": "...",
+      "streamType": "thread",
+      "channelId": "...",
+      "unreadCount": 3,
+      "cursorSeq": 2,
+      "latestSeq": 7,
+      "latestCreatedAt": "..."
+    }
+  ]
+}
+```
+
+`latestSeq` is the highest `streamSeq` among unread messages matching the active filters. Advancing a stream cursor to `latestSeq` marks all messages up to `latestSeq` in that stream as seen or acked.
+
 ### `POST /v1/messages`
 
 Append a message to a stream. Requires `message:append` on the target stream.

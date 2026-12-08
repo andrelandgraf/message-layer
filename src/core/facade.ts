@@ -27,7 +27,9 @@ import type {
   ApprovalOptions,
   MessageLayerOptions,
   PermissionRequestContext,
+  QueryMessagesOptions,
   RegisterArtifactInput,
+  UnreadSummaryOptions,
 } from "./types.js";
 
 export class MessageLayer {
@@ -245,15 +247,19 @@ export class MessageLayer {
   }
 
   public async getCursor(principal: Principal, streamId: string) {
-    return this.runEffect(
-      Effect.flatMap(MessageService, (svc) => svc.getCursor(principal, streamId)),
-    );
+    return this.runEffect(Effect.flatMap(MessageService, (svc) => svc.getCursor(principal, streamId)));
+  }
+
+  public async queryMessages(principal: Principal, options?: QueryMessagesOptions) {
+    return this.runEffect(Effect.flatMap(MessageService, (svc) => svc.queryMessages(principal, options)));
+  }
+
+  public async getUnreadSummary(principal: Principal, options?: UnreadSummaryOptions) {
+    return this.runEffect(Effect.flatMap(MessageService, (svc) => svc.getUnreadSummary(principal, options)));
   }
 
   public async registerClient(principal: Principal, endpoint: string, metadata?: JsonObject) {
-    return this.runEffect(
-      Effect.flatMap(ClientService, (svc) => svc.registerClient(principal, endpoint, metadata)),
-    );
+    return this.runEffect(Effect.flatMap(ClientService, (svc) => svc.registerClient(principal, endpoint, metadata)));
   }
 
   public async createGrant(

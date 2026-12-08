@@ -75,6 +75,19 @@ CREATE TABLE IF NOT EXISTS message_parts (
   UNIQUE (message_id, part_index)
 );
 
+CREATE TABLE IF NOT EXISTS message_targets (
+  id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  stream_id TEXT NOT NULL,
+  part_index INTEGER NOT NULL,
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('mention', 'command')),
+  target_actor_id TEXT,
+  command_id TEXT,
+  command_name TEXT,
+  UNIQUE (message_id, part_index, target_kind)
+);
+
 CREATE TABLE IF NOT EXISTS cursors (
   id TEXT PRIMARY KEY,
   org_id TEXT NOT NULL,
@@ -192,6 +205,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_registered_commands_active_unique
   WHERE status IN ('pending', 'active');
 
 CREATE INDEX IF NOT EXISTS idx_messages_stream ON messages(stream_id, stream_seq);
+CREATE INDEX IF NOT EXISTS idx_messages_org_created ON messages(org_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_message_targets_actor ON message_targets(org_id, target_actor_id, target_kind, message_id);
+CREATE INDEX IF NOT EXISTS idx_message_targets_command ON message_targets(org_id, command_name, message_id);
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream_id, stream_seq);
 CREATE INDEX IF NOT EXISTS idx_events_org ON events(org_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_org ON audit_events(org_id, audit_seq);
@@ -200,4 +216,58 @@ CREATE INDEX IF NOT EXISTS idx_memberships_channel ON memberships(org_id, channe
 CREATE INDEX IF NOT EXISTS idx_artifacts_stream ON artifacts(org_id, stream_id);
 CREATE INDEX IF NOT EXISTS idx_grants_lookup ON grants(org_id, actor_id, capability, resource_type, active);
 CREATE INDEX IF NOT EXISTS idx_commands_lookup ON registered_commands(org_id, channel_id, name, status);
+
+INSERT INTO message_targets(id,org_id,message_id,stream_id,part_index,target_kind,target_actor_id,command_id,command_name)
+SELECT mp.id || ':mention',
+       m.org_id,
+       mp.message_id,
+       m.stream_id,
+       mp.part_index,
+       'mention',
+       NULLIF(TRIM((mp.payload_json::jsonb)->>'actorId'), ''),
+       NULL,
+       NULL
+FROM message_parts mp
+INNER JOIN messages m ON m.id = mp.message_id
+WHERE mp.part_type = 'mention'
+  AND NULLIF(TRIM((mp.payload_json::jsonb)->>'actorId'), '') IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM message_targets mt
+    WHERE mt.message_id = mp.message_id AND mt.part_index = mp.part_index AND mt.target_kind = 'mention'
+  )
+ON CONFLICT (message_id, part_index, target_kind) DO NOTHING;
+
+INSERT INTO message_targets(id,org_id,message_id,stream_id,part_index,target_kind,target_actor_id,command_id,command_name)
+SELECT mp.id || ':command',
+       m.org_id,
+       mp.message_id,
+       m.stream_id,
+       mp.part_index,
+       'command',
+       NULLIF((e.payload_json::jsonb)->>'ownerActorId', ''),
+       NULLIF((e.payload_json::jsonb)->>'commandId', ''),
+       CASE
+         WHEN POSITION(':' IN TRIM((mp.payload_json::jsonb)->>'command')) > 1
+           THEN NULLIF(TRIM(SUBSTRING(TRIM((mp.payload_json::jsonb)->>'command') FROM POSITION(':' IN TRIM((mp.payload_json::jsonb)->>'command')) + 1)), '')
+         ELSE NULLIF(TRIM((mp.payload_json::jsonb)->>'command'), '')
+       END
+FROM message_parts mp
+INNER JOIN messages m ON m.id = mp.message_id
+LEFT JOIN events e
+  ON e.stream_id = m.stream_id
+ AND e.stream_seq = m.stream_seq
+ AND e.org_id = m.org_id
+ AND e.event_type = 'command.invoked'
+ AND ((e.payload_json::jsonb)->>'partIndex')::integer = mp.part_index
+WHERE mp.part_type = 'command'
+  AND CASE
+        WHEN POSITION(':' IN TRIM((mp.payload_json::jsonb)->>'command')) > 1
+          THEN NULLIF(TRIM(SUBSTRING(TRIM((mp.payload_json::jsonb)->>'command') FROM POSITION(':' IN TRIM((mp.payload_json::jsonb)->>'command')) + 1)), '')
+        ELSE NULLIF(TRIM((mp.payload_json::jsonb)->>'command'), '')
+      END IS NOT NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM message_targets mt
+    WHERE mt.message_id = mp.message_id AND mt.part_index = mp.part_index AND mt.target_kind = 'command'
+  )
+ON CONFLICT (message_id, part_index, target_kind) DO NOTHING;
 `;

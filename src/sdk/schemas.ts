@@ -5,6 +5,7 @@ import {
   JsonRecordSchema,
   MessagePartTypeSchema,
   StreamTypeSchema,
+  UnreadWatermarkSchema,
   VisibilitySchema,
 } from "../core/schemas.js";
 
@@ -131,6 +132,42 @@ export const MessageRecordSchema = Schema.Struct({
   redacted: Schema.Boolean,
   redactedAt: NullableString,
   parts: Schema.Array(MessageRecordPartSchema).pipe(Schema.mutable),
+});
+
+export const QueriedMessageRecordSchema = Schema.Struct({
+  id: Schema.String,
+  streamId: Schema.String,
+  streamType: StreamTypeSchema,
+  channelId: Schema.String,
+  streamSeq: Schema.Finite,
+  actorId: Schema.String,
+  createdAt: Schema.String,
+  redacted: Schema.Boolean,
+  redactedAt: NullableString,
+  parts: Schema.Array(MessageRecordPartSchema).pipe(Schema.mutable),
+});
+
+export const QueryMessagesResponseSchema = Schema.Struct({
+  messages: Schema.Array(QueriedMessageRecordSchema),
+  nextCursor: NullableString,
+  hasMore: Schema.Boolean,
+});
+
+export const UnreadStreamSummarySchema = Schema.Struct({
+  streamId: Schema.String,
+  streamType: StreamTypeSchema,
+  channelId: Schema.String,
+  unreadCount: Schema.Finite,
+  cursorSeq: Schema.Finite,
+  latestSeq: Schema.Finite,
+  latestCreatedAt: Schema.String,
+});
+
+export const UnreadSummaryResponseSchema = Schema.Struct({
+  unread: UnreadWatermarkSchema,
+  totalUnread: Schema.Finite,
+  totalStreams: Schema.Finite,
+  streams: Schema.Array(UnreadStreamSummarySchema),
 });
 
 export const StreamEventSchema = Schema.Struct({

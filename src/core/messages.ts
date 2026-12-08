@@ -12,6 +12,7 @@ import {
   collectMentionParts,
 } from "./messages-parts.js";
 import type { CommandPartInput } from "./messages-parts.js";
+import { getUnreadSummaryOp, queryMessagesOp } from "./messages-query.js";
 import { getCursorOp, listMessagesOp, subscribeOp, updateCursorOp } from "./messages-read.js";
 import type { MessageDeps } from "./messages-read.js";
 import { ExistingMessageRowSchema, insertMessageInTx } from "./messages-write.js";
@@ -25,6 +26,10 @@ import type {
   CursorRecord,
   DomainEvent,
   MessageRecord,
+  QueryMessagesOptions,
+  QueryMessagesResult,
+  UnreadSummaryOptions,
+  UnreadSummaryResult,
 } from "./types.js";
 
 const RedactRowSchema = Schema.Struct({
@@ -297,6 +302,7 @@ const redactMessageOp = (deps: MessageDeps) =>
           [redactedAt, principal.actorId, resolvedReason, messageId],
         );
         yield* tx.query("DELETE FROM message_parts WHERE message_id=?", [messageId]);
+        yield* tx.query("DELETE FROM message_targets WHERE message_id=?", [messageId]);
 
         const redacted = yield* deps.emitter.emit(tx, {
           orgId: principal.orgId,
@@ -375,6 +381,20 @@ export type MessageApi = {
     CursorRecord | null,
     PermissionDeniedError | ResourceNotFoundError | ValidationFailedError | DatabaseError
   >;
+  readonly queryMessages: (
+    principal: Principal,
+    options?: QueryMessagesOptions,
+  ) => Effect.Effect<
+    QueryMessagesResult,
+    PermissionDeniedError | ResourceNotFoundError | ValidationFailedError | DatabaseError
+  >;
+  readonly getUnreadSummary: (
+    principal: Principal,
+    options?: UnreadSummaryOptions,
+  ) => Effect.Effect<
+    UnreadSummaryResult,
+    PermissionDeniedError | ResourceNotFoundError | ValidationFailedError | DatabaseError
+  >;
 };
 
 export class MessageService extends Context.Service<MessageService, MessageApi>()(
@@ -397,6 +417,8 @@ export class MessageService extends Context.Service<MessageService, MessageApi>(
       subscribe: subscribeOp(deps),
       updateCursor: updateCursorOp(deps),
       getCursor: getCursorOp(deps),
+      queryMessages: queryMessagesOp(deps),
+      getUnreadSummary: getUnreadSummaryOp(deps),
     };
   });
 

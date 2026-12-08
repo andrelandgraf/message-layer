@@ -2,6 +2,7 @@ import { Effect, Schema } from "effect";
 import type { SqlTransaction } from "./db.js";
 import { PermissionDeniedError } from "./errors.js";
 import type { CommandPartInput, MentionPartInput } from "./messages-parts.js";
+import { canonicalCommandName } from "./messages-query-validation.js";
 import type { MessageDeps } from "./messages-read.js";
 import type { MessagePart, Principal, StreamType } from "./schemas.js";
 import type { AppendMessageInput, AppendMessageSuccess, DomainEvent } from "./types.js";
@@ -178,6 +179,83 @@ const consumeAppendGrantsInTx = (
     return extraEvents;
   });
 
+const insertMessagePartsInTx = (
+  deps: MessageDeps,
+  tx: SqlTransaction,
+  messageId: string,
+  parts: readonly MessagePart[],
+) =>
+  Effect.forEach(
+    parts.entries(),
+    ([idx, part]) =>
+      Effect.gen(function* () {
+        const partId = yield* deps.clockId.nextId;
+
+        yield* tx.query(
+          "INSERT INTO message_parts(id,message_id,part_index,part_type,payload_json) VALUES (?,?,?,?,?)",
+          [partId, messageId, idx, part.type, stableJson(part.payload)],
+        );
+      }),
+    { concurrency: 1 },
+  );
+
+const insertMessageTargetsInTx = (
+  deps: MessageDeps,
+  tx: SqlTransaction,
+  params: {
+    readonly orgId: string;
+    readonly streamId: string;
+    readonly messageId: string;
+    readonly mentions: readonly MentionPartInput[];
+    readonly commands: readonly CommandPartInput[];
+  },
+) =>
+  Effect.gen(function* () {
+    yield* Effect.forEach(
+      params.mentions,
+      (mention) =>
+        Effect.gen(function* () {
+          const targetId = yield* deps.clockId.nextId;
+
+          yield* tx.query(
+            "INSERT INTO message_targets(id,org_id,message_id,stream_id,part_index,target_kind,target_actor_id,command_id,command_name) VALUES (?,?,?,?,?,'mention',?,NULL,NULL)",
+            [
+              targetId,
+              params.orgId,
+              params.messageId,
+              params.streamId,
+              mention.partIndex,
+              mention.actorId,
+            ],
+          );
+        }),
+      { concurrency: 1 },
+    );
+
+    yield* Effect.forEach(
+      params.commands,
+      (command) =>
+        Effect.gen(function* () {
+          const targetId = yield* deps.clockId.nextId;
+
+          yield* tx.query(
+            "INSERT INTO message_targets(id,org_id,message_id,stream_id,part_index,target_kind,target_actor_id,command_id,command_name) VALUES (?,?,?,?,?,'command',?,?,?)",
+            [
+              targetId,
+              params.orgId,
+              params.messageId,
+              params.streamId,
+              command.partIndex,
+              command.ownerActorId,
+              command.commandId,
+              canonicalCommandName(command.command),
+            ],
+          );
+        }),
+      { concurrency: 1 },
+    );
+  });
+
 export const insertMessageInTx = (
   deps: MessageDeps,
   tx: SqlTransaction,
@@ -240,19 +318,15 @@ export const insertMessageInTx = (
       ],
     );
 
-    yield* Effect.forEach(
-      params.parts.entries(),
-      ([idx, part]) =>
-        Effect.gen(function* () {
-          const partId = yield* deps.clockId.nextId;
+    yield* insertMessagePartsInTx(deps, tx, messageId, params.parts);
 
-          yield* tx.query(
-            "INSERT INTO message_parts(id,message_id,part_index,part_type,payload_json) VALUES (?,?,?,?,?)",
-            [partId, messageId, idx, part.type, stableJson(part.payload)],
-          );
-        }),
-      { concurrency: 1 },
-    );
+    yield* insertMessageTargetsInTx(deps, tx, {
+      orgId: params.principal.orgId,
+      streamId: params.input.streamId,
+      messageId,
+      mentions: params.mentions,
+      commands: params.commands,
+    });
 
     const emitted = yield* emitAppendEventsInTx(deps, tx, {
       principal: params.principal,

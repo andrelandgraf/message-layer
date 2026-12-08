@@ -3,7 +3,23 @@ import type { DomainEvent, MessagePart, Principal } from "../types.js";
 
 export type { JsonObject } from "../core/schemas.js";
 
-export type { AuditRow, DomainEvent, MessagePart, MessageRecord, Principal } from "../types.js";
+export type {
+  AuditRow,
+  DomainEvent,
+  MessagePart,
+  MessageQueryFilter,
+  MessageQueryScope,
+  MessageRecord,
+  Principal,
+  QueriedMessageRecord,
+  QueryMessagesOptions,
+  QueryMessagesOrder,
+  QueryMessagesResult,
+  UnreadStreamSummary,
+  UnreadSummaryOptions,
+  UnreadSummaryResult,
+  UnreadWatermark,
+} from "../types.js";
 
 export type Actor = {
   readonly actorId: string;
