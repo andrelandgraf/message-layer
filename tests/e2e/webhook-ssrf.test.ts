@@ -418,11 +418,7 @@ describe("webhooks plugin — delivery-time SSRF re-check", () => {
 
     expect(fetchCalls).toEqual([]);
 
-    const deliveryRows = await harness.db.query<{
-      status_code: number | null;
-      success: number;
-      error_message: string | null;
-    }>(
+    const deliveryRows = await harness.db.query(
       "SELECT status_code, success, error_message FROM webhook_deliveries WHERE org_id=?",
       [orgId],
     );

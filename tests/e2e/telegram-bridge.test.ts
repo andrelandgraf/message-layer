@@ -332,7 +332,7 @@ describe("telegram bridge e2e (real HTTP, no core mocks)", () => {
     expect(denied.body.denied).toBe(true);
     expect(denied.body.reason).toBe("message-append-denied");
 
-    const inboundRows = await server.db.query<{ status: string; error_message: string | null }>(
+    const inboundRows = await server.db.query(
       "SELECT status,error_message FROM telegram_bridge_inbound_updates WHERE setup_id=? AND telegram_update_id=?",
       [setup.setupId, 2001],
     );
@@ -425,7 +425,7 @@ describe("telegram bridge e2e (real HTTP, no core mocks)", () => {
     );
 
     await waitFor(async () => {
-      const rows = await server.db.query<{ status: string; last_error: string | null; attempt_count: number }>(
+      const rows = await server.db.query(
         `SELECT status,last_error,attempt_count FROM telegram_bridge_outbound_deliveries
           WHERE setup_id=?
           ORDER BY created_at DESC

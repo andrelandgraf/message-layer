@@ -3,6 +3,7 @@ import { connect, type SqlDatabase } from "../../src/db.js";
 import { InProcessEventBus } from "../../src/event-bus.js";
 import { createApp } from "../../src/http.js";
 import { applyPluginSchemas, applyPluginsToApp, resolvePlugins } from "../../src/plugins.js";
+import { registerMemoryIndexProvider, type MemoryIndexEvent } from "../../src/plugins/memory.js";
 import { MessageLayer } from "../../src/service.js";
 import type { Principal } from "../../src/types.js";
 
@@ -377,5 +378,46 @@ describe("memory plugin", () => {
     expect(outsiderHits.status).toBe(200);
     expect(outsiderHits.body.hits.length).toBe(1);
     expect(outsiderHits.body.hits[0].unit.sourceStreamId).toBe(publicCh);
+  });
+
+  test("ingests multi-sentence messages containing repeated identical sentences and notifies index providers", async () => {
+    const { admin } = await adminFor(h.service, "RepeatOrg", [
+      "channel:create",
+      "channel:admin",
+      "message:append",
+    ]);
+    const channelId = await h.service.createChannel(admin, "repeat-ch", "public");
+
+    const notifications: MemoryIndexEvent[] = [];
+    const unregister = registerMemoryIndexProvider((event) => {
+      notifications.push(event);
+    });
+
+    try {
+      const repeated =
+        "The production cluster failover drill completed cleanly after draining every worker node without dropping requests.";
+      const longText = `${repeated} ${repeated} ${repeated} Secondary note about snapshot verification.`;
+      expect(longText.length).toBeGreaterThan(280);
+
+      await h.service.appendMessage(admin, {
+        streamId: channelId,
+        streamType: "channel",
+        parts: [{ type: "text", payload: { text: longText } }],
+        idempotencyKey: "repeat-msg-1",
+      });
+
+      const listed = await eventually(
+        () => http<{ units: MemoryUnitDto[] }>(h.app, "GET", `/v1/memory?streamId=${channelId}`, admin),
+        (r) => r.body.units.length === 2,
+      );
+      expect(listed.status).toBe(200);
+      expect(listed.body.units.map((u) => u.canonicalText)).toContain(repeated);
+      expect(listed.body.units.map((u) => u.canonicalText)).toContain(
+        "Secondary note about snapshot verification.",
+      );
+      expect(notifications.some((n) => n.kind === "upsert")).toBe(true);
+    } finally {
+      unregister();
+    }
   });
 });

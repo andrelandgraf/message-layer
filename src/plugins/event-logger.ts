@@ -2,24 +2,24 @@ import type { ServerPlugin } from "../plugins.js";
 
 export type EventLoggerOptions = {
   /** Prefix prepended to every log line. Defaults to `"[event]"`. */
-  prefix?: string;
+  readonly prefix?: string;
 };
 
-export function eventLoggerPlugin(options: EventLoggerOptions = {}): ServerPlugin {
+export const eventLoggerPlugin = (options: EventLoggerOptions = {}): ServerPlugin => {
   const prefix = options.prefix ?? "[event]";
-  let unsubscribe: (() => void) | undefined;
+  let unsubscribe: (() => void) | undefined = undefined;
+
   return {
     name: "event-logger",
-    setup(ctx) {
+    setup: (ctx) => {
       unsubscribe = ctx.bus.subscribe((event) => {
-        void ctx.logger(
+        ctx.logger(
           `${prefix} ${event.type} org=${event.orgId} streamSeq=${event.streamSeq ?? "-"}`,
         );
       });
     },
-    dispose() {
+    dispose: () => {
       unsubscribe?.();
     },
   };
-}
-
+};

@@ -30,7 +30,7 @@ describe("service.createActor", () => {
   test("creates actor and org-scope membership", async () => {
     const { orgId } = await bootstrapOrg(harness.service);
     const actorId = await harness.service.createActor(orgId, "agent", "bot");
-    const members = await harness.db.query<{ actor_id: string; role: string }>(
+    const members = await harness.db.query(
       "SELECT actor_id, role FROM memberships WHERE org_id=? AND actor_id=? AND channel_id IS NULL",
       [orgId, actorId],
     );

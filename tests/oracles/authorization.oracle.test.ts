@@ -294,7 +294,7 @@ const executeConcurrentResolveStep = async (
 ): Promise<AuthStepObs> => {
   ctx.markReach("concurrent-permission-resolution");
 
-  const beforeRows = await ctx.service.db.query<{ cnt: string }>(
+  const beforeRows = await ctx.service.db.query(
     "SELECT COUNT(*)::text AS cnt FROM grants WHERE org_id=?",
     [ctx.orgA],
   );
@@ -313,7 +313,7 @@ const executeConcurrentResolveStep = async (
 
   const successes = results.filter((r) => r.status === "fulfilled").length;
 
-  const afterRows = await ctx.service.db.query<{ cnt: string }>(
+  const afterRows = await ctx.service.db.query(
     "SELECT COUNT(*)::text AS cnt FROM grants WHERE org_id=?",
     [ctx.orgA],
   );

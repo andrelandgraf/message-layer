@@ -1,5 +1,7 @@
 import { PGlite } from "@electric-sql/pglite";
+import { Result, Schema } from "effect";
 import { Pool } from "pg";
+import { formatSchemaError } from "./core/schemas.js";
 import { CORE_SCHEMA_SQL } from "./db-schema.js";
 
 export type SqlValue = string | number | null;
@@ -8,11 +10,53 @@ export type SqlAdapter = "pglite" | "postgres";
 
 export type QueryResultRow = Record<string, SqlValue | boolean | undefined>;
 
+export class SqlDecodeError extends Error {
+  public readonly code = "SQL_DECODE";
+
+  public readonly label: string;
+
+  constructor(label: string, message: string) {
+    super(`invalid SQL row for ${label}: ${message}`);
+    this.name = "SqlDecodeError";
+    this.label = label;
+  }
+}
+
+export const decodeSqlRow = <A, I>(
+  schema: Schema.Codec<A, I>,
+  row: QueryResultRow,
+  label: string,
+): A => {
+  const decoded = Schema.decodeUnknownResult(schema)(row);
+
+  if (Result.isFailure(decoded)) {
+    throw new SqlDecodeError(label, formatSchemaError(decoded.failure));
+  }
+
+  return decoded.success;
+};
+
+export const decodeSqlRows = <A, I>(
+  schema: Schema.Codec<A, I>,
+  rows: readonly QueryResultRow[],
+  label: string,
+): A[] => rows.map((row) => decodeSqlRow(schema, row, label));
+
+export const decodeFirstSqlRow = <A, I>(
+  schema: Schema.Codec<A, I>,
+  rows: readonly QueryResultRow[],
+  label: string,
+): A | null => {
+  const first = rows.at(0);
+
+  return first === undefined ? null : decodeSqlRow(schema, first, label);
+};
+
 export type DbClient = {
-  readonly query: <T extends Record<string, unknown> = QueryResultRow>(
+  readonly query: (
     sql: string,
     params?: readonly SqlValue[],
-  ) => Promise<{ rows: T[] }>;
+  ) => Promise<{ rows: QueryResultRow[] }>;
 };
 
 export type AcquiredTxClient = {
@@ -48,14 +92,14 @@ class PgliteClient implements SqlDatabase {
     this.db = db;
   }
 
-  public async query<T extends Record<string, unknown> = QueryResultRow>(
+  public async query(
     sql: string,
     params: readonly SqlValue[] = [],
-  ): Promise<{ rows: T[] }> {
+  ): Promise<{ rows: QueryResultRow[] }> {
     const acquired = await this.acquireTxClient();
 
     try {
-      return await acquired.client.query<T>(sql, params);
+      return await acquired.client.query(sql, params);
     } finally {
       await acquired.release();
     }
@@ -64,15 +108,13 @@ class PgliteClient implements SqlDatabase {
   public async acquireTxClient(): Promise<AcquiredTxClient> {
     const prev = this.lockChain;
     const { promise, resolve } = Promise.withResolvers<undefined>();
+
     this.lockChain = promise;
     await prev;
 
     const rawClient: DbClient = {
-      query: async <T extends Record<string, unknown> = QueryResultRow>(
-        sql: string,
-        params: readonly SqlValue[] = [],
-      ) => {
-        const result = await this.db.query<T>(
+      query: async (sql: string, params: readonly SqlValue[] = []) => {
+        const result = await this.db.query<QueryResultRow>(
           rewritePositionalParams(sql),
           [...params],
         );
@@ -95,6 +137,7 @@ class PgliteClient implements SqlDatabase {
     try {
       await acquired.client.query("BEGIN");
       const output = await fn(acquired.client);
+
       await acquired.client.query("COMMIT");
 
       return output;
@@ -120,11 +163,11 @@ class PostgresClient implements SqlDatabase {
     this.pool = pool;
   }
 
-  public async query<T extends Record<string, unknown> = QueryResultRow>(
+  public async query(
     sql: string,
     params: readonly SqlValue[] = [],
-  ): Promise<{ rows: T[] }> {
-    const result = await this.pool.query<T>(
+  ): Promise<{ rows: QueryResultRow[] }> {
+    const result = await this.pool.query<QueryResultRow>(
       rewritePositionalParams(sql),
       [...params],
     );
@@ -136,11 +179,8 @@ class PostgresClient implements SqlDatabase {
     const client = await this.pool.connect();
 
     const txClient: DbClient = {
-      query: async <T extends Record<string, unknown> = QueryResultRow>(
-        sql: string,
-        params: readonly SqlValue[] = [],
-      ) => {
-        const result = await client.query<T>(
+      query: async (sql: string, params: readonly SqlValue[] = []) => {
+        const result = await client.query<QueryResultRow>(
           rewritePositionalParams(sql),
           [...params],
         );
@@ -163,6 +203,7 @@ class PostgresClient implements SqlDatabase {
     try {
       await acquired.client.query("BEGIN");
       const output = await fn(acquired.client);
+
       await acquired.client.query("COMMIT");
 
       return output;
@@ -181,6 +222,7 @@ class PostgresClient implements SqlDatabase {
 
 export const createPgliteDatabase = async (path = "memory://"): Promise<SqlDatabase> => {
   const db = new PGlite(path);
+
   await db.exec(CORE_SCHEMA_SQL);
 
   return new PgliteClient(db);
