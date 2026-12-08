@@ -1,7 +1,7 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { Result, Schema } from "effect";
+import { Result, Schema, SchemaIssue } from "effect";
 import { parsePrincipalHeader } from "../http/helpers.js";
 import {
   EventTypeSchema,
@@ -64,7 +64,10 @@ const BoolQuerySchema = Schema.optional(Schema.Literals(["true", "false"]));
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    throw new ValidationError(result.failure.message);
+    const msg = SchemaIssue.makeFormatterStandardSchemaV1()(result.failure.issue)
+      .issues.map((i) => i.message)
+      .join("; ");
+    throw new ValidationError(msg || "invalid request");
   }
   return result.success;
 }

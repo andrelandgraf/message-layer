@@ -7,7 +7,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from "node:crypto";
-import { Result, Schema } from "effect";
+import { Result, Schema, SchemaIssue } from "effect";
 import { parsePrincipalHeader } from "../http/helpers.js";
 import { NotFoundError, PermissionError, ValidationError, type DomainEvent, type Principal } from "../types.js";
 import type { ServerPlugin } from "../plugins.js";
@@ -73,7 +73,10 @@ const TelegramUpdateSchema = Schema.Struct({
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    throw new ValidationError(result.failure.message);
+    const msg = SchemaIssue.makeFormatterStandardSchemaV1()(result.failure.issue)
+      .issues.map((i) => i.message)
+      .join("; ");
+    throw new ValidationError(msg || "invalid request");
   }
   return result.success;
 }

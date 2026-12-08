@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Result, Schema } from "effect";
+import { Result, Schema, SchemaIssue } from "effect";
 import { parsePrincipalHeader } from "../http/helpers.js";
 import {
   PermissionError,
@@ -708,7 +708,10 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
           if (Result.isFailure(decoded)) {
-            throw new ValidationError(decoded.failure.message);
+            const msg = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue)
+              .issues.map((i) => i.message)
+              .join("; ");
+            throw new ValidationError(msg || "invalid query");
           }
           parsed = decoded.success;
         } catch (error) {
@@ -764,7 +767,10 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
           if (Result.isFailure(decoded)) {
-            throw new ValidationError(decoded.failure.message);
+            const msg = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue)
+              .issues.map((i) => i.message)
+              .join("; ");
+            throw new ValidationError(msg || "invalid query");
           }
           parsed = decoded.success;
         } catch (error) {

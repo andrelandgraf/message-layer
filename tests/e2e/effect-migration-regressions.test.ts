@@ -479,7 +479,7 @@ describe("Effect v4 migration regressions and security fixes", () => {
       });
       expect(badSearch.status).toBe(400);
       const badSearchBody = (await badSearch.json()) as { error: string };
-      expect(badSearchBody.error).toContain("q is required");
+      expect(badSearchBody.error).toBe("q is required");
     } finally {
       await server.close();
     }

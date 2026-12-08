@@ -130,13 +130,14 @@ describeIfNeon("Postgres adapter / neon.new", () => {
   }, 30_000);
 
   test("10-way concurrent durable-streams and durable-streams-storage appends serialize via FOR UPDATE on Postgres pool", async () => {
-    const db = await createPostgresDatabase(DATABASE_URL!);
+    const connectionString = await provisionNeonConnectionString();
+    const db = await createPostgresDatabase(connectionString);
     const server = await startServer({
       port: 0,
       db,
       config: {
         port: 0,
-        storage: { adapter: "postgres", path: DATABASE_URL! },
+        storage: { adapter: "postgres", path: connectionString },
         artifacts: { kind: "memory", maxBytes: 1024 * 1024 },
         plugins: [durableStreamsPlugin(), durableStreamsStoragePlugin()],
         auth: { provider: "none" },
