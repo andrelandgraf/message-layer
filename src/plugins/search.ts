@@ -1,8 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { z } from "zod";
+import { Result, Schema } from "effect";
+import { formatSchemaError } from "../core/schemas.js";
+import { parsePrincipalHeader } from "../http/helpers.js";
 import {
   PermissionError,
-  principalSchema,
+  ValidationError,
   type DomainEvent,
   type Principal,
 } from "../types.js";
@@ -44,19 +46,19 @@ import {
 export type SearchEntityType = "actor" | "channel" | "thread" | "message" | "memory";
 
 const SEARCH_ENTITY_VALUES = ["actor", "channel", "thread", "message", "memory"] as const;
-const searchEntityTypeSchema = z.enum(SEARCH_ENTITY_VALUES);
+const SearchEntityTypeSchema = Schema.Literals(SEARCH_ENTITY_VALUES);
 
-const searchQuerySchema = z.object({
-  q: z.string().trim().min(1, "q is required"),
-  entityTypes: z.array(searchEntityTypeSchema).optional(),
-  streamId: z.string().optional(),
-  actorType: z.enum(["human", "agent", "app"]).optional(),
-  limit: z.number().int().positive().max(100).optional(),
+const SearchQuerySchema = Schema.Struct({
+  q: Schema.Trim.check(Schema.isMinLength(1, { message: "is required" })),
+  entityTypes: Schema.optional(Schema.Array(SearchEntityTypeSchema)),
+  streamId: Schema.optional(Schema.String),
+  actorType: Schema.optional(Schema.Literals(["human", "agent", "app"])),
+  limit: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(100))),
 });
 
-const suggestQuerySchema = z.object({
-  q: z.string().trim().min(1, "q is required"),
-  limit: z.number().int().positive().max(20).optional(),
+const SuggestQuerySchema = Schema.Struct({
+  q: Schema.Trim.check(Schema.isMinLength(1, { message: "is required" })),
+  limit: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(20))),
 });
 
 // ── schema ─────────────────────────────────────────────────────────────────
@@ -174,13 +176,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 function parsePrincipal(headerValue: string | undefined): Principal | null {
-  if (!headerValue) return null;
-  try {
-    const parsed = principalSchema.safeParse(JSON.parse(headerValue));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  return parsePrincipalHeader(headerValue);
 }
 
 function mapServiceError(error: unknown): Response {
@@ -193,12 +189,6 @@ function mapServiceError(error: unknown): Response {
   }
   if (err?.code === "VALIDATION") {
     return jsonResponse({ error: err.message ?? "validation error", code: "VALIDATION" }, 400);
-  }
-  if (err instanceof z.ZodError) {
-    return jsonResponse(
-      { error: err.issues.map((i) => i.message).join("; "), code: "VALIDATION" },
-      400,
-    );
   }
   return jsonResponse({ error: err?.message ?? "unexpected error", code: "ERROR" }, 500);
 }
@@ -702,9 +692,9 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
         const principal = parsePrincipal(c.req.header("x-principal"));
         if (!principal) return jsonResponse({ error: "missing or invalid principal" }, 401);
 
-        let parsed: z.infer<typeof searchQuerySchema>;
+        let parsed: typeof SearchQuerySchema.Type;
         try {
-          parsed = searchQuerySchema.parse({
+          const decoded = Schema.decodeUnknownResult(SearchQuerySchema)({
             q: c.req.query("q") ?? "",
             entityTypes: parseCsv(c.req.query("entityTypes"))?.filter(
               (v): v is SearchEntityType => SEARCH_ENTITY_VALUES.includes(v as SearchEntityType),
@@ -718,6 +708,10 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
                 : undefined,
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
+          if (Result.isFailure(decoded)) {
+            throw new ValidationError(formatSchemaError(decoded.failure));
+          }
+          parsed = decoded.success;
         } catch (error) {
           return mapServiceError(error);
         }
@@ -764,12 +758,16 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
         const principal = parsePrincipal(c.req.header("x-principal"));
         if (!principal) return jsonResponse({ error: "missing or invalid principal" }, 401);
 
-        let parsed: z.infer<typeof suggestQuerySchema>;
+        let parsed: typeof SuggestQuerySchema.Type;
         try {
-          parsed = suggestQuerySchema.parse({
+          const decoded = Schema.decodeUnknownResult(SuggestQuerySchema)({
             q: c.req.query("q") ?? "",
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
+          if (Result.isFailure(decoded)) {
+            throw new ValidationError(formatSchemaError(decoded.failure));
+          }
+          parsed = decoded.success;
         } catch (error) {
           return mapServiceError(error);
         }

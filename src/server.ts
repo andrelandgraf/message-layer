@@ -1,22 +1,24 @@
+import { NodeRuntime } from "@effect/platform-node";
+import { Effect, Predicate } from "effect";
 import { startServer } from "./server-runtime.js";
 
-async function main(): Promise<void> {
-  const server = await startServer();
-  const wsEnabled = server.config.plugins.some((p) =>
-    typeof p === "string" ? p === "websocket" : p.name === "websocket",
-  );
-  console.log(
-    `message-layer listening on ${server.address} adapter=${server.config.storage.adapter} ws=${wsEnabled ? "on" : "off"}`,
-  );
-  const shutdown = async (): Promise<void> => {
-    try {
-      await server.close();
-    } finally {
-      process.exit(0);
-    }
-  };
-  process.once("SIGINT", () => void shutdown());
-  process.once("SIGTERM", () => void shutdown());
-}
+const program = Effect.scoped(
+  Effect.gen(function* () {
+    const server = yield* Effect.acquireRelease(
+      Effect.promise(async () => startServer()),
+      (running) => Effect.promise(async () => running.close()),
+    );
 
-void main();
+    const wsEnabled = server.config.plugins.some((plugin) =>
+      Predicate.isString(plugin) ? plugin === "websocket" : plugin.name === "websocket",
+    );
+
+    yield* Effect.logInfo(
+      `message-layer listening on ${server.address} adapter=${server.config.storage.adapter} ws=${wsEnabled ? "on" : "off"}`,
+    );
+
+    return yield* Effect.never;
+  }),
+);
+
+NodeRuntime.runMain(program);

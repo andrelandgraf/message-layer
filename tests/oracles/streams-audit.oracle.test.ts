@@ -2,7 +2,7 @@ import { boolean, integer, option, record } from "fast-check";
 import type { Arbitrary } from "fast-check";
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import type { Observation } from "@tanstack/oracles";
-import { z } from "zod";
+import { Result, Schema } from "effect";
 import { createServiceHarness } from "../helpers/harness.js";
 import {
   applyPluginSchemas,
@@ -43,14 +43,14 @@ type IntegrityObservation = {
   deleteOrgSucceeded: boolean;
 };
 
-const IntegrityObservationSchema = z.object({
-  streamSeqs: z.array(z.number()),
-  redactedSlotPreserved: z.boolean(),
-  auditValidBeforeTamper: z.boolean(),
-  auditValidAfterTamper: z.boolean(),
-  reRegisterCommandSucceeded: z.boolean(),
-  orphanedChannelRows: z.number(),
-  deleteOrgSucceeded: z.boolean(),
+const IntegrityObservationSchema = Schema.Struct({
+  streamSeqs: Schema.Array(Schema.Finite),
+  redactedSlotPreserved: Schema.Boolean,
+  auditValidBeforeTamper: Schema.Boolean,
+  auditValidAfterTamper: Schema.Boolean,
+  reRegisterCommandSucceeded: Schema.Boolean,
+  orphanedChannelRows: Schema.Finite,
+  deleteOrgSucceeded: Schema.Boolean,
 });
 
 type IntegrityContext = {
@@ -238,15 +238,15 @@ const corruptIntegrityTrace = (trace: readonly Observation[]): Observation[] =>
       return obs;
     }
 
-    const parsed = IntegrityObservationSchema.safeParse(obs.value);
+    const parsed = Schema.decodeUnknownResult(IntegrityObservationSchema)(obs.value);
 
-    if (!parsed.success) {
+    if (Result.isFailure(parsed)) {
       return obs;
     }
 
     return {
       ...obs,
-      value: { ...parsed.data, auditValidAfterTamper: true },
+      value: { ...parsed.success, auditValidAfterTamper: true },
     };
   });
 

@@ -1,364 +1,214 @@
 import { PGlite } from "@electric-sql/pglite";
 import { Pool } from "pg";
-
-// The storage layer is intentionally small: one interface, two adapters.
-// - `pglite` for local-first development
-// - `postgres` for hosted deployments and Neon-backed tests
-//
-// Both adapters share the same schema and transaction semantics so service
-// code stays storage-agnostic.
-
-const SCHEMA_SQL = `
-CREATE TABLE IF NOT EXISTS organizations (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS actors (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  type TEXT NOT NULL CHECK (type IN ('human', 'agent', 'app')),
-  display_name TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  FOREIGN KEY (org_id) REFERENCES organizations(id)
-);
-
-CREATE TABLE IF NOT EXISTS memberships (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  channel_id TEXT,
-  role TEXT NOT NULL,
-  metadata_json TEXT NOT NULL DEFAULT '{}',
-  created_at TEXT NOT NULL,
-  UNIQUE (org_id, actor_id, channel_id)
-);
-
-CREATE TABLE IF NOT EXISTS channels (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  name TEXT NOT NULL,
-  visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','public')),
-  created_by_actor_id TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS threads (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  channel_id TEXT NOT NULL,
-  parent_message_id TEXT NOT NULL,
-  visibility TEXT NOT NULL DEFAULT 'private' CHECK (visibility IN ('private','public')),
-  created_by_actor_id TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS stream_counters (
-  stream_id TEXT PRIMARY KEY,
-  next_seq INTEGER NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS messages (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  stream_id TEXT NOT NULL,
-  stream_type TEXT NOT NULL CHECK (stream_type IN ('channel', 'thread')),
-  actor_id TEXT NOT NULL,
-  stream_seq INTEGER NOT NULL,
-  idempotency_key TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  redacted INTEGER NOT NULL DEFAULT 0,
-  redacted_at TEXT,
-  redacted_by_actor_id TEXT,
-  redaction_reason TEXT,
-  UNIQUE (org_id, stream_id, actor_id, idempotency_key),
-  UNIQUE (stream_id, stream_seq)
-);
-
-CREATE TABLE IF NOT EXISTS message_parts (
-  id TEXT PRIMARY KEY,
-  message_id TEXT NOT NULL,
-  part_index INTEGER NOT NULL,
-  part_type TEXT NOT NULL,
-  payload_json TEXT NOT NULL,
-  UNIQUE (message_id, part_index)
-);
-
-CREATE TABLE IF NOT EXISTS cursors (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  stream_id TEXT NOT NULL,
-  last_seen_seq INTEGER NOT NULL,
-  last_ack_seq INTEGER NOT NULL,
-  updated_at TEXT NOT NULL,
-  UNIQUE (org_id, actor_id, stream_id)
-);
-
-CREATE TABLE IF NOT EXISTS grants (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  resource_type TEXT NOT NULL,
-  resource_id TEXT,
-  capability TEXT NOT NULL,
-  expires_at TEXT,
-  constraints_json TEXT NOT NULL DEFAULT '{}',
-  max_uses INTEGER,
-  uses_count INTEGER NOT NULL DEFAULT 0,
-  active INTEGER NOT NULL DEFAULT 1,
-  created_by_actor_id TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  revoked_at TEXT,
-  revoked_by_actor_id TEXT,
-  revocation_reason TEXT
-);
-
-CREATE TABLE IF NOT EXISTS permission_requests (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  action TEXT NOT NULL,
-  resource_type TEXT NOT NULL,
-  resource_id TEXT,
-  status TEXT NOT NULL CHECK (status IN ('open', 'approved', 'denied')),
-  request_context_json TEXT NOT NULL DEFAULT '{}',
-  resolution_notes TEXT,
-  resolver_actor_id TEXT,
-  grant_id TEXT,
-  created_at TEXT NOT NULL,
-  resolved_at TEXT
-);
-
-CREATE TABLE IF NOT EXISTS clients (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  endpoint TEXT NOT NULL,
-  metadata_json TEXT NOT NULL DEFAULT '{}',
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS artifacts (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  stream_id TEXT NOT NULL,
-  stream_type TEXT NOT NULL CHECK (stream_type IN ('channel', 'thread')),
-  storage_kind TEXT NOT NULL,
-  storage_key TEXT NOT NULL,
-  filename TEXT NOT NULL,
-  content_type TEXT NOT NULL,
-  size INTEGER NOT NULL,
-  sha256 TEXT NOT NULL,
-  created_by_actor_id TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  deleted INTEGER NOT NULL DEFAULT 0,
-  deleted_at TEXT,
-  deleted_by_actor_id TEXT
-);
-
-CREATE TABLE IF NOT EXISTS events (
-  id TEXT PRIMARY KEY,
-  org_id TEXT NOT NULL,
-  stream_id TEXT,
-  event_type TEXT NOT NULL,
-  payload_json TEXT NOT NULL,
-  stream_seq INTEGER,
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS audit_events (
-  audit_seq BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-  id TEXT NOT NULL UNIQUE,
-  org_id TEXT NOT NULL,
-  event_type TEXT NOT NULL,
-  payload_json TEXT NOT NULL,
-  prev_hash TEXT,
-  event_hash TEXT NOT NULL,
-  created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS registered_commands (
-  id                    TEXT PRIMARY KEY,
-  org_id                TEXT NOT NULL,
-  channel_id            TEXT,
-  name                  TEXT NOT NULL,
-  owner_actor_id        TEXT NOT NULL,
-  description           TEXT,
-  args_schema_json      TEXT NOT NULL DEFAULT '{}',
-  status                TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','active','disabled')),
-  permission_request_id TEXT,
-  created_at            TEXT NOT NULL,
-  FOREIGN KEY (org_id) REFERENCES organizations(id),
-  FOREIGN KEY (owner_actor_id) REFERENCES actors(id)
-);
-
-ALTER TABLE registered_commands
-  DROP CONSTRAINT IF EXISTS registered_commands_org_id_channel_id_owner_actor_id_name_key;
-
-CREATE UNIQUE INDEX IF NOT EXISTS idx_registered_commands_active_unique
-  ON registered_commands(org_id, COALESCE(channel_id, ''), owner_actor_id, name)
-  WHERE status IN ('pending', 'active');
-
-CREATE INDEX IF NOT EXISTS idx_messages_stream ON messages(stream_id, stream_seq);
-CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream_id, stream_seq);
-CREATE INDEX IF NOT EXISTS idx_events_org ON events(org_id, created_at);
-CREATE INDEX IF NOT EXISTS idx_audit_org ON audit_events(org_id, audit_seq);
-CREATE INDEX IF NOT EXISTS idx_memberships_actor ON memberships(org_id, actor_id);
-CREATE INDEX IF NOT EXISTS idx_memberships_channel ON memberships(org_id, channel_id);
-CREATE INDEX IF NOT EXISTS idx_artifacts_stream ON artifacts(org_id, stream_id);
-CREATE INDEX IF NOT EXISTS idx_grants_lookup ON grants(org_id, actor_id, capability, resource_type, active);
-CREATE INDEX IF NOT EXISTS idx_commands_lookup ON registered_commands(org_id, channel_id, name, status);
-`;
+import { CORE_SCHEMA_SQL } from "./db-schema.js";
 
 export type SqlValue = string | number | null;
+
 export type SqlAdapter = "pglite" | "postgres";
 
-export interface QueryResultRow {
-  [key: string]: unknown;
-}
+export type QueryResultRow = Record<string, SqlValue | boolean | undefined>;
 
-export interface DbClient {
-  query<T extends QueryResultRow = QueryResultRow>(
+export type DbClient = {
+  readonly query: <T extends Record<string, unknown> = QueryResultRow>(
     sql: string,
-    params?: SqlValue[],
-  ): Promise<{ rows: T[] }>;
-}
+    params?: readonly SqlValue[],
+  ) => Promise<{ rows: T[] }>;
+};
 
-export interface SqlDatabase extends DbClient {
+export type AcquiredTxClient = {
+  readonly client: DbClient;
+  readonly release: () => Promise<void>;
+};
+
+export type SqlDatabase = DbClient & {
   readonly adapter: SqlAdapter;
-  tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T>;
-  close?(): Promise<void> | void;
-}
+  readonly tx: <T>(fn: (tx: DbClient) => Promise<T>) => Promise<T>;
+  readonly acquireTxClient: () => Promise<AcquiredTxClient>;
+  readonly close?: () => Promise<void> | void;
+};
 
-function rewritePositionalParams(sql: string): string {
+const rewritePositionalParams = (sql: string): string => {
   let i = 0;
+
   return sql.replaceAll("?", () => {
     i += 1;
+
     return `$${i}`;
   });
-}
+};
 
 class PgliteClient implements SqlDatabase {
-  readonly adapter: SqlAdapter = "pglite";
+  public readonly adapter: SqlAdapter = "pglite";
 
-  constructor(private readonly db: PGlite) {}
+  private lockChain: Promise<undefined> = Promise.resolve(undefined);
 
-  async query<T extends QueryResultRow = QueryResultRow>(
+  private readonly db: PGlite;
+
+  constructor(db: PGlite) {
+    this.db = db;
+  }
+
+  public async query<T extends Record<string, unknown> = QueryResultRow>(
     sql: string,
-    params: SqlValue[] = [],
+    params: readonly SqlValue[] = [],
   ): Promise<{ rows: T[] }> {
-    const result = await this.db.query<T>(rewritePositionalParams(sql), params);
-    return { rows: result.rows ?? [] };
+    const acquired = await this.acquireTxClient();
+
+    try {
+      return await acquired.client.query<T>(sql, params);
+    } finally {
+      await acquired.release();
+    }
   }
 
-  async tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
-    // Delegate to PGlite's built-in exclusive transaction lock so both
-    // concurrent transactions and standalone queries are properly isolated.
-    return this.db.transaction(async (pgTx) => {
-      const txClient: DbClient = {
-        query: async <R extends QueryResultRow = QueryResultRow>(
-          sql: string,
-          params: SqlValue[] = [],
-        ) => {
-          const result = await pgTx.query<R>(
-            rewritePositionalParams(sql),
-            params,
-          );
-          return { rows: result.rows ?? [] };
-        },
-      };
-      return fn(txClient);
-    });
+  public async acquireTxClient(): Promise<AcquiredTxClient> {
+    const prev = this.lockChain;
+    const { promise, resolve } = Promise.withResolvers<undefined>();
+    this.lockChain = promise;
+    await prev;
+
+    const rawClient: DbClient = {
+      query: async <T extends Record<string, unknown> = QueryResultRow>(
+        sql: string,
+        params: readonly SqlValue[] = [],
+      ) => {
+        const result = await this.db.query<T>(
+          rewritePositionalParams(sql),
+          [...params],
+        );
+
+        return { rows: result.rows };
+      },
+    };
+
+    return {
+      client: rawClient,
+      release: async () => {
+        resolve(undefined);
+      },
+    };
   }
 
-  async close(): Promise<void> {
+  public async tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
+    const acquired = await this.acquireTxClient();
+
+    try {
+      await acquired.client.query("BEGIN");
+      const output = await fn(acquired.client);
+      await acquired.client.query("COMMIT");
+
+      return output;
+    } catch (error) {
+      await acquired.client.query("ROLLBACK").catch(() => undefined);
+      throw error;
+    } finally {
+      await acquired.release();
+    }
+  }
+
+  public async close(): Promise<void> {
     await this.db.close();
   }
 }
 
 class PostgresClient implements SqlDatabase {
-  readonly adapter: SqlAdapter = "postgres";
+  public readonly adapter: SqlAdapter = "postgres";
 
-  constructor(private readonly pool: Pool) {}
+  private readonly pool: Pool;
 
-  async query<T extends QueryResultRow = QueryResultRow>(
+  constructor(pool: Pool) {
+    this.pool = pool;
+  }
+
+  public async query<T extends Record<string, unknown> = QueryResultRow>(
     sql: string,
-    params: SqlValue[] = [],
+    params: readonly SqlValue[] = [],
   ): Promise<{ rows: T[] }> {
     const result = await this.pool.query<T>(
       rewritePositionalParams(sql),
-      params,
+      [...params],
     );
-    return { rows: result.rows ?? [] };
+
+    return { rows: result.rows };
   }
 
-  async tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
+  public async acquireTxClient(): Promise<AcquiredTxClient> {
     const client = await this.pool.connect();
+
+    const txClient: DbClient = {
+      query: async <T extends Record<string, unknown> = QueryResultRow>(
+        sql: string,
+        params: readonly SqlValue[] = [],
+      ) => {
+        const result = await client.query<T>(
+          rewritePositionalParams(sql),
+          [...params],
+        );
+
+        return { rows: result.rows };
+      },
+    };
+
+    return {
+      client: txClient,
+      release: async () => {
+        client.release();
+      },
+    };
+  }
+
+  public async tx<T>(fn: (tx: DbClient) => Promise<T>): Promise<T> {
+    const acquired = await this.acquireTxClient();
+
     try {
-      await client.query("BEGIN");
-      const txClient: DbClient = {
-        query: async <R extends QueryResultRow = QueryResultRow>(
-          sql: string,
-          params: SqlValue[] = [],
-        ) => {
-          const result = await client.query<R>(
-            rewritePositionalParams(sql),
-            params,
-          );
-          return { rows: result.rows ?? [] };
-        },
-      };
-      const output = await fn(txClient);
-      await client.query("COMMIT");
+      await acquired.client.query("BEGIN");
+      const output = await fn(acquired.client);
+      await acquired.client.query("COMMIT");
+
       return output;
     } catch (error) {
-      await client.query("ROLLBACK");
+      await acquired.client.query("ROLLBACK").catch(() => undefined);
       throw error;
     } finally {
-      client.release();
+      await acquired.release();
     }
   }
 
-  async close(): Promise<void> {
+  public async close(): Promise<void> {
     await this.pool.end();
   }
 }
 
-export async function createPgliteDatabase(
-  path = "memory://",
-): Promise<SqlDatabase> {
+export const createPgliteDatabase = async (path = "memory://"): Promise<SqlDatabase> => {
   const db = new PGlite(path);
-  await db.exec(SCHEMA_SQL);
-  return new PgliteClient(db);
-}
+  await db.exec(CORE_SCHEMA_SQL);
 
-export async function createPostgresDatabase(
-  connectionString: string,
-): Promise<SqlDatabase> {
-  if (!connectionString || connectionString.trim().length === 0) {
+  return new PgliteClient(db);
+};
+
+export const createPostgresDatabase = async (connectionString: string): Promise<SqlDatabase> => {
+  if (connectionString.trim().length === 0) {
     throw new Error("postgres adapter requires a non-empty connection string");
   }
+
   const pool = new Pool({
     connectionString,
-    // Neon pooler requires TLS. `pg` accepts this shape in Node and will
-    // ignore it for local plain-text Postgres URLs.
+    // Neon pooler requires TLS. Local Postgres without TLS needs `?sslmode=disable` in the URL.
     ssl: { rejectUnauthorized: false },
   });
-  await pool.query(SCHEMA_SQL);
-  return new PostgresClient(pool);
-}
 
-export async function connect(
+  await pool.query(CORE_SCHEMA_SQL);
+
+  return new PostgresClient(pool);
+};
+
+export const connect = async (
   path = "memory://",
   adapter: SqlAdapter = "pglite",
-): Promise<SqlDatabase> {
+): Promise<SqlDatabase> => {
   if (adapter === "pglite") {
     return createPgliteDatabase(path);
   }
-  if (adapter === "postgres") {
-    return createPostgresDatabase(path);
-  }
-  throw new Error(`unsupported storage adapter: ${adapter as string}`);
-}
+
+  return createPostgresDatabase(path);
+};

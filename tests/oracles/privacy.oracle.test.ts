@@ -2,7 +2,7 @@ import { array, constant, constantFrom, integer, oneof, record } from "fast-chec
 import type { Arbitrary } from "fast-check";
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import type { Observation } from "@tanstack/oracles";
-import { z } from "zod";
+import { Result, Schema } from "effect";
 import { createServiceHarness } from "../helpers/harness.js";
 import { createApp, NotFoundError, PermissionError, ValidationError } from "../../src/index.js";
 import type { MessageLayer, Principal } from "../../src/index.js";
@@ -40,10 +40,10 @@ type ObservedStep = {
   outcome: StepOutcome;
 };
 
-const ObservedStepSchema = z.object({
-  step: z.number(),
-  kind: z.string(),
-  outcome: z.enum(["ok", "denied", "not_found", "validation"]),
+const ObservedStepSchema = Schema.Struct({
+  step: Schema.Finite,
+  kind: Schema.String,
+  outcome: Schema.Literals(["ok", "denied", "not_found", "validation"]),
 });
 
 type ModelChannel = {
@@ -733,13 +733,13 @@ const corruptPrivacyOutcomes = (trace: readonly Observation[]): Observation[] =>
       return obs;
     }
 
-    const parsed = z.array(ObservedStepSchema).safeParse(obs.value);
+    const parsed = Schema.decodeUnknownResult(Schema.Array(ObservedStepSchema))(obs.value);
 
-    if (!parsed.success) {
+    if (Result.isFailure(parsed)) {
       return obs;
     }
 
-    const updated = parsed.data.map((row, idx) =>
+    const updated = parsed.success.map((row, idx) =>
       idx === 1 ? { step: row.step, kind: row.kind, outcome: "ok" as const } : row,
     );
 

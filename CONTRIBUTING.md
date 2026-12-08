@@ -5,7 +5,7 @@
 - Node.js ≥ 22
 - [pnpm](https://pnpm.io) (pinned in `package.json` → `packageManager`)
 
-No Docker is required for the default local suite. Tests run against a real PGlite database, a real Hono server, and a real WebSocket server — no mocks of core systems.
+No Docker is required for the default local suite. Tests run against a real PGlite database, a real Effect HTTP server, and a real WebSocket server — no mocks of core systems.
 
 ## Install
 
@@ -57,11 +57,14 @@ npm info message-layer
 
 ```
 src/
-  types.ts              Zod schemas, error classes, DomainEvent
-  db.ts                 SqlDatabase interface + PGlite adapter + schema
+  types.ts              Effect Schema definitions, error classes, DomainEvent
+  db.ts                 SqlDatabase interface + PGlite/Postgres adapters
+  db-schema.ts          Core SQL schema DDL
   event-bus.ts          In-process event fan-out
-  service.ts            MessageLayer class — the only path into the DB
-  http.ts               Hono HTTP routes
+  core/                 Effect v4 Context.Service domain modules + buildMessageLayerLive
+  service.ts            Public barrel exporting MessageLayer facade and Effect services
+  http/                 Effect HTTP router, route modules, helpers, and schemas
+  http.ts               createApp() entry point
   ws.ts                 WebSocket subscription transport
   plugins.ts            Plugin runtime + all built-in plugin factories
   plugins/              Individual plugin implementations
@@ -114,9 +117,9 @@ docs/
 
 ## Adding a service method + endpoint
 
-1. Add the service method to `MessageLayer` in `src/service.ts` with privacy and permission checks.
+1. Add the service method to the appropriate Effect service under `src/core/` and expose it on `MessageLayer` in `src/core/facade.ts` with privacy and permission checks.
 2. Emit a `DomainEvent` for every state change (inside the same DB transaction as the write).
-3. Wire up a Hono route in `src/http.ts` with a Zod schema for the request body.
+3. Wire up an Effect HTTP route in `src/http/` with an `effect/Schema` schema for the request body.
 4. Add the endpoint to the HTTP API table in `README.md` and `docs/spec/http-api.md`.
 5. Add a unit test (service-level against PGlite) and an e2e test (HTTP-level).
 

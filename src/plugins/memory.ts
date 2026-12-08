@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from "node:crypto";
-import { z } from "zod";
+import { Result, Schema } from "effect";
+import { formatSchemaError } from "../core/schemas.js";
+import { parsePrincipalHeader } from "../http/helpers.js";
 import {
   PermissionError,
   ValidationError,
-  principalSchema,
   type DomainEvent,
   type Principal,
   type StreamType,
@@ -244,13 +245,7 @@ function jsonResponse(body: unknown, status = 200): Response {
 }
 
 function parsePrincipal(headerValue: string | undefined): Principal | null {
-  if (!headerValue) return null;
-  try {
-    const parsed = principalSchema.safeParse(JSON.parse(headerValue));
-    return parsed.success ? parsed.data : null;
-  } catch {
-    return null;
-  }
+  return parsePrincipalHeader(headerValue);
 }
 
 function mapServiceError(error: unknown): Response {
@@ -263,9 +258,6 @@ function mapServiceError(error: unknown): Response {
   }
   if (err?.code === "VALIDATION") {
     return jsonResponse({ error: err.message ?? "validation error", code: "VALIDATION" }, 400);
-  }
-  if (err instanceof z.ZodError) {
-    return jsonResponse({ error: "invalid request", code: "VALIDATION" }, 400);
   }
   return jsonResponse({ error: err?.message ?? "unexpected error", code: "ERROR" }, 500);
 }
@@ -667,7 +659,9 @@ async function applyMessageRedaction(
 
 // ── HTTP routes ─────────────────────────────────────────────────────────────
 
-const promoteBodySchema = z.object({ summary: z.string().max(500).optional() });
+const PromoteBodySchema = Schema.Struct({
+  summary: Schema.optional(Schema.String.check(Schema.isMaxLength(500))),
+});
 
 export function memoryPlugin(_options?: Record<string, unknown>): ServerPlugin {
   let unsubscribe: (() => void) | undefined;
@@ -826,8 +820,11 @@ export function memoryPlugin(_options?: Record<string, unknown>): ServerPlugin {
         let summary: string | undefined;
         try {
           const body = await c.req.json().catch(() => ({}));
-          const parsed = promoteBodySchema.parse(body ?? {});
-          summary = parsed.summary;
+          const decoded = Schema.decodeUnknownResult(PromoteBodySchema)(body ?? {});
+          if (Result.isFailure(decoded)) {
+            throw new ValidationError(formatSchemaError(decoded.failure));
+          }
+          summary = decoded.success.summary;
         } catch (error) {
           return mapServiceError(error);
         }
@@ -904,8 +901,15 @@ async function visibleStreamIdsFor(
   if (channelIds.length === 0) return [];
   const placeholders = channelIds.map(() => "?").join(",");
   const threads = await ctx.service.db.query<{ id: string }>(
-    `SELECT id FROM threads WHERE org_id=? AND channel_id IN (${placeholders})`,
-    [principal.orgId, ...channelIds],
+    `SELECT t.id
+       FROM threads t
+      WHERE t.org_id=?
+        AND t.channel_id IN (${placeholders})
+        AND (
+          t.visibility='public'
+          OR EXISTS(SELECT 1 FROM memberships m WHERE m.channel_id=t.channel_id AND m.actor_id=?)
+        )`,
+    [principal.orgId, ...channelIds, principal.actorId],
   );
   return [...channelIds, ...threads.rows.map((r) => r.id)];
 }

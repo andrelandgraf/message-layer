@@ -106,6 +106,21 @@
       },
       {
         "object": "Effect",
+        "property": "runPromiseWith",
+        "message": "Run Effects only at an entry point. Compose and return the Effect instead."
+      },
+      {
+        "object": "Effect",
+        "property": "runPromiseExitWith",
+        "message": "Run Effects only at an entry point. Compose and return the Effect instead."
+      },
+      {
+        "object": "Effect",
+        "property": "runForkWith",
+        "message": "Run Effects only at an entry point. Compose and return the Effect instead."
+      },
+      {
+        "object": "Effect",
         "property": "runSync",
         "message": "Run Effects only at an entry point. Compose and return the Effect instead."
       },
@@ -174,6 +189,13 @@
     "typescript/consistent-type-definitions": ["error", "type"],
     "eslint/one-var": ["error", "never"],
     "eslint/max-statements": ["error", { "max": 20 }],
+    "eslint/max-lines": ["error", { "max": 400, "skipBlankLines": true, "skipComments": true }],
+    "eslint/max-lines-per-function": [
+      "error",
+      { "max": 85, "skipBlankLines": true, "skipComments": true }
+    ],
+    "eslint/max-params": ["error", { "max": 4 }],
+    "import/max-dependencies": ["error", { "max": 20, "ignoreTypeImports": true }],
     "unicorn/filename-case": [
       "error",
       { "cases": { "camelCase": true, "pascalCase": true, "kebabCase": true } }
@@ -209,12 +231,14 @@
     "eslint/no-redeclare": "off",
     "typescript/consistent-return": "off",
     "unicorn/no-useless-undefined": "off",
+    "unicorn/no-array-method-this-argument": "off",
     "promise/prefer-await-to-then": "off",
     "import/no-nodejs-modules": "off",
     "eslint/no-ternary": "off",
     "eslint/sort-keys": "off",
     "eslint/sort-imports": "off",
     "eslint/no-magic-numbers": "off",
+    "eslint/max-classes-per-file": "off",
     "eslint/id-length": "off",
     "eslint/capitalized-comments": "off",
     "eslint/no-inline-comments": "off",
@@ -227,6 +251,13 @@
     "vitest/prefer-describe-function-title": "off"
   },
   "overrides": [
+    {
+      "files": ["src/core/facade.ts"],
+      "rules": {
+        "eslint/max-params": "off",
+        "anti-slop-martinfowler/long-parameter-list": "off"
+      }
+    },
     {
       "files": ["tests/**/*.ts"],
       "rules": {

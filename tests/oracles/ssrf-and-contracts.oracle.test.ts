@@ -3,7 +3,7 @@ import { constant, constantFrom, integer, oneof, record, tuple } from "fast-chec
 import type { Arbitrary } from "fast-check";
 import { differs, oracleProperty, pass } from "@tanstack/oracles";
 import type { Observation } from "@tanstack/oracles";
-import { z } from "zod";
+import { Result, Schema } from "effect";
 import {
   assertWebhookEndpointSafe,
   BlockedEndpointError,
@@ -282,23 +282,23 @@ type ContractObservation = {
   searchStreamFilterLeakedActor: boolean;
 };
 
-const ContractObservationSchema = z.object({
-  sdkCursorRoundTripSeq: z.number().nullable(),
-  invalidBase64Status: z.number(),
-  memoryStreamFilterLeakedOtherStream: z.boolean(),
-  searchStreamFilterLeakedActor: z.boolean(),
+const ContractObservationSchema = Schema.Struct({
+  sdkCursorRoundTripSeq: Schema.NullOr(Schema.Finite),
+  invalidBase64Status: Schema.Finite,
+  memoryStreamFilterLeakedOtherStream: Schema.Boolean,
+  searchStreamFilterLeakedActor: Schema.Boolean,
 });
 
-const MemoryListSchema = z.object({
-  units: z.array(z.object({ id: z.string() })),
+const MemoryListSchema = Schema.Struct({
+  units: Schema.Array(Schema.Struct({ id: Schema.String })),
 });
 
-const MemorySearchSchema = z.object({
-  hits: z.array(z.object({ unit: z.object({ sourceStreamId: z.string() }) })),
+const MemorySearchSchema = Schema.Struct({
+  hits: Schema.Array(Schema.Struct({ unit: Schema.Struct({ sourceStreamId: Schema.String }) })),
 });
 
-const SearchResponseSchema = z.object({
-  hits: z.array(z.object({ entityType: z.string() })),
+const SearchResponseSchema = Schema.Struct({
+  hits: Schema.Array(Schema.Struct({ entityType: Schema.String })),
 });
 
 const noopLogger = (): void => undefined;
@@ -309,15 +309,15 @@ const corruptContractsTrace = (trace: readonly Observation[]): Observation[] =>
       return obs;
     }
 
-    const parsed = ContractObservationSchema.safeParse(obs.value);
+    const parsed = Schema.decodeUnknownResult(ContractObservationSchema)(obs.value);
 
-    if (!parsed.success) {
+    if (Result.isFailure(parsed)) {
       return obs;
     }
 
     return {
       ...obs,
-      value: { ...parsed.data, invalidBase64Status: 200 },
+      value: { ...parsed.success, invalidBase64Status: 200 },
     };
   });
 
@@ -419,7 +419,7 @@ oracleProperty({
           }),
         );
 
-        const parsed = MemoryListSchema.parse(await res.json());
+        const parsed = Schema.decodeUnknownSync(MemoryListSchema)(await res.json());
         const candidate = parsed.units.at(0)?.id;
 
         if (candidate !== undefined) {
@@ -451,7 +451,7 @@ oracleProperty({
         }),
       );
 
-      const memSearch = MemorySearchSchema.parse(await memSearchRes.json());
+      const memSearch = Schema.decodeUnknownSync(MemorySearchSchema)(await memSearchRes.json());
 
       const memoryStreamFilterLeakedOtherStream = memSearch.hits.some(
         (hit) => hit.unit.sourceStreamId !== ch1,
@@ -463,7 +463,7 @@ oracleProperty({
         }),
       );
 
-      const unfilteredSearch = SearchResponseSchema.parse(await unfilteredSearchRes.json());
+      const unfilteredSearch = Schema.decodeUnknownSync(SearchResponseSchema)(await unfilteredSearchRes.json());
 
       if (!unfilteredSearch.hits.some((hit) => hit.entityType === "actor")) {
         throw new Error("unfiltered search did not index actor searchable-alice");
@@ -475,7 +475,7 @@ oracleProperty({
         }),
       );
 
-      const filteredSearch = SearchResponseSchema.parse(await searchRes.json());
+      const filteredSearch = Schema.decodeUnknownSync(SearchResponseSchema)(await searchRes.json());
 
       const searchStreamFilterLeakedActor = filteredSearch.hits.some(
         (hit) => hit.entityType === "actor",

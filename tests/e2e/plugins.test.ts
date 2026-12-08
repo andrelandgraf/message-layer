@@ -179,13 +179,14 @@ describe("built-in plugins", () => {
     };
     const channelId = await harness.service.createChannel(admin, "general", "public");
 
+    let sinkPort = 0;
     const deliveries: Array<{ url: string; body: unknown }> = [];
     const sink = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
       for await (const chunk of req) chunks.push(Buffer.from(chunk));
       const raw = Buffer.concat(chunks).toString("utf8");
       deliveries.push({
-        url: `http://127.0.0.1:${(sink.address() as { port: number }).port}${req.url ?? ""}`,
+        url: `http://127.0.0.1:${sinkPort}${req.url ?? ""}`,
         body: raw ? JSON.parse(raw) : {},
       });
       res.statusCode = 200;
@@ -195,6 +196,7 @@ describe("built-in plugins", () => {
     await new Promise<void>((resolve) => sink.listen(0, "127.0.0.1", () => resolve()));
     const sinkAddress = sink.address();
     if (!sinkAddress || typeof sinkAddress === "string") throw new Error("failed to start sink");
+    sinkPort = sinkAddress.port;
 
     try {
       const create = await harness.app.fetch(
@@ -218,9 +220,11 @@ describe("built-in plugins", () => {
         parts: [{ type: "text", payload: { text: "hello hook" } }],
         idempotencyKey: "hook-1",
       });
-      // One microtask was enough when the delivery path was a single
-      // `fetch` call; delivery remains async relative to appendMessage.
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Delivery is async relative to appendMessage; poll briefly under parallel load.
+      const deadline = Date.now() + 2000;
+      while (deliveries.length === 0 && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
       expect(deliveries.length).toBeGreaterThan(0);
       expect(deliveries[0]?.url).toContain("/hooks/messages");
     } finally {

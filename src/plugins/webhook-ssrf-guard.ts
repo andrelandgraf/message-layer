@@ -224,7 +224,7 @@ const extractEndpointHostname = (endpoint: string): string => {
 const verifyResolvedAddresses = async (
   hostname: string,
   lookup: (host: string) => Promise<LookupAddress[]>,
-): Promise<void> => {
+): Promise<readonly LookupAddress[]> => {
   let addresses: LookupAddress[] = [];
 
   try {
@@ -250,6 +250,48 @@ const verifyResolvedAddresses = async (
       );
     }
   }
+
+  return addresses;
+};
+
+export type ResolvedWebhookEndpoint = {
+  readonly url: URL;
+  readonly addresses: readonly LookupAddress[];
+};
+
+/** Validates a webhook endpoint and returns the resolved addresses for IP-pinned dispatch. */
+export const resolveSafeWebhookEndpoint = async (
+  endpoint: string,
+  options: WebhookEndpointCheckOptions = {},
+): Promise<ResolvedWebhookEndpoint> => {
+  const hostname = extractEndpointHostname(endpoint);
+  const url = new URL(endpoint);
+
+  if (options.allowPrivateNetworks === true) {
+    return { url, addresses: [] };
+  }
+
+  const lowerHost = hostname.toLowerCase();
+
+  if (BLOCKED_HOSTNAMES.has(lowerHost) || lowerHost.endsWith(".localhost")) {
+    throw new BlockedEndpointError("blocked-hostname", `endpoint hostname ${hostname} resolves to loopback`);
+  }
+
+  const ipVersion = isIP(hostname);
+
+  if (ipVersion !== 0) {
+    const reason = classifyBlockedIp(hostname);
+
+    if (reason !== null) {
+      throw new BlockedEndpointError(reason, `endpoint IP ${hostname} is in a blocked range (${reason})`);
+    }
+
+    return { url, addresses: [{ address: hostname, family: ipVersion === 6 ? 6 : 4 }] };
+  }
+
+  const addresses = await verifyResolvedAddresses(hostname, options.lookup ?? defaultLookup);
+
+  return { url, addresses };
 };
 
 /** Validates a webhook endpoint against SSRF ranges; no-op when `allowPrivateNetworks` is true. */
@@ -261,22 +303,5 @@ export const assertWebhookEndpointSafe = async (
     return;
   }
 
-  const hostname = extractEndpointHostname(endpoint);
-  const lowerHost = hostname.toLowerCase();
-
-  if (BLOCKED_HOSTNAMES.has(lowerHost) || lowerHost.endsWith(".localhost")) {
-    throw new BlockedEndpointError("blocked-hostname", `endpoint hostname ${hostname} resolves to loopback`);
-  }
-
-  if (isIP(hostname) !== 0) {
-    const reason = classifyBlockedIp(hostname);
-
-    if (reason !== null) {
-      throw new BlockedEndpointError(reason, `endpoint IP ${hostname} is in a blocked range (${reason})`);
-    }
-
-    return;
-  }
-
-  await verifyResolvedAddresses(hostname, options.lookup ?? defaultLookup);
+  await resolveSafeWebhookEndpoint(endpoint, options);
 };

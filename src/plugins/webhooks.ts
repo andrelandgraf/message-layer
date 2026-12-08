@@ -1,11 +1,24 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { z } from "zod";
-import { PermissionError, ValidationError, eventTypeSchema, principalSchema, type DomainEvent, type EventType, type Principal } from "../types.js";
+import { request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
+import { Result, Schema } from "effect";
+import { formatSchemaError } from "../core/schemas.js";
+import { parsePrincipalHeader } from "../http/helpers.js";
+import {
+  EventTypeSchema,
+  PermissionError,
+  ValidationError,
+  type DomainEvent,
+  type EventType,
+  type Principal,
+} from "../types.js";
 import { isWebhookSupportedEventType } from "../event-support.js";
 import type { ServerPlugin } from "../plugins.js";
 import {
   assertWebhookEndpointSafe,
   BlockedEndpointError,
+  resolveSafeWebhookEndpoint,
+  type ResolvedWebhookEndpoint,
   type WebhookEndpointCheckOptions,
 } from "./webhook-ssrf-guard.js";
 
@@ -21,32 +34,44 @@ type WebhookSubscriptionRow = {
   created_at: string;
 };
 
-const webhookEventTypeSchema = eventTypeSchema.refine((eventType) => isWebhookSupportedEventType(eventType), {
-  message: "event type is not supported by webhook transport",
+const UrlStringSchema = Schema.String.check(
+  Schema.makeFilter((value) => {
+    try {
+      const parsed = new URL(value);
+      return parsed.protocol === "http:" || parsed.protocol === "https:";
+    } catch {
+      return false;
+    }
+  }),
+);
+
+const WebhookEventTypeSchema = EventTypeSchema.check(
+  Schema.makeFilter((eventType) => isWebhookSupportedEventType(eventType)),
+);
+
+const CreateSubscriptionBodySchema = Schema.Struct({
+  endpoint: UrlStringSchema,
+  eventTypes: Schema.Array(WebhookEventTypeSchema).check(Schema.isMinLength(1)),
+  streamId: Schema.optional(Schema.NullOr(Schema.String.check(Schema.isMinLength(1)))),
+  secret: Schema.optional(Schema.String.check(Schema.isMinLength(8), Schema.isMaxLength(256))),
 });
 
-const createSubscriptionBody = z.object({
-  endpoint: z.string().url(),
-  eventTypes: z.array(webhookEventTypeSchema).min(1),
-  streamId: z.string().min(1).nullable().optional(),
-  secret: z.string().min(8).max(256).optional(),
+const UpdateSubscriptionBodySchema = Schema.Struct({
+  enabled: Schema.Boolean,
 });
 
-const updateSubscriptionBody = z.object({
-  enabled: z.boolean(),
-});
+const BoolQuerySchema = Schema.optional(Schema.Literals(["true", "false"]));
 
-const boolQuerySchema = z.enum(["true", "false"]).optional();
+function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
+  const result = Schema.decodeUnknownResult(schema)(input);
+  if (Result.isFailure(result)) {
+    throw new ValidationError(formatSchemaError(result.failure));
+  }
+  return result.success;
+}
 
 function parsePrincipal(headerValue: string | undefined): Principal | null {
-  if (!headerValue) return null;
-  try {
-    const parsed = JSON.parse(headerValue);
-    const result = principalSchema.safeParse(parsed);
-    return result.success ? result.data : null;
-  } catch {
-    return null;
-  }
+  return parsePrincipalHeader(headerValue);
 }
 
 function parseEventTypes(raw: string): EventType[] {
@@ -54,8 +79,8 @@ function parseEventTypes(raw: string): EventType[] {
   if (!Array.isArray(parsed)) return [];
   const out: EventType[] = [];
   for (const value of parsed) {
-    const item = eventTypeSchema.safeParse(value);
-    if (item.success) out.push(item.data);
+    const item = Schema.decodeUnknownResult(EventTypeSchema)(value);
+    if (Result.isSuccess(item)) out.push(item.success);
   }
   return out;
 }
@@ -67,6 +92,76 @@ function safeJsonParse(raw: string): Record<string, unknown> {
   } catch {
     return {};
   }
+}
+
+export function dispatchPinnedWebhookRequest(
+  resolved: ResolvedWebhookEndpoint,
+  headers: Record<string, string>,
+  body: string,
+  timeoutMs: number,
+): Promise<{ statusCode: number; body: string; ok: boolean }> {
+  return new Promise((resolve, reject) => {
+    const requester = resolved.url.protocol === "https:" ? httpsRequest : httpRequest;
+    const pinnedLookup = (
+      _hostname: string,
+      opts: unknown,
+      cb?: unknown,
+    ): void => {
+      const callback = (typeof opts === "function" ? opts : cb) as
+        | ((err: NodeJS.ErrnoException | null, address: string | Array<{ address: string; family: number }>, family?: number) => void)
+        | undefined;
+      if (!callback) return;
+      const wantsAll = typeof opts === "object" && opts !== null && (opts as { all?: boolean }).all === true;
+      if (wantsAll) {
+        callback(
+          null,
+          resolved.addresses.map((addr) => ({ address: addr.address, family: addr.family })),
+        );
+        return;
+      }
+      const first = resolved.addresses[0];
+      if (!first) {
+        callback(new Error("no pinned address available") as NodeJS.ErrnoException, "", 4);
+        return;
+      }
+      callback(null, first.address, first.family);
+    };
+
+    const req = requester(
+      resolved.url,
+      {
+        method: "POST",
+        headers: {
+          ...headers,
+          "content-length": String(Buffer.byteLength(body, "utf8")),
+        },
+        lookup: pinnedLookup as never,
+        signal: AbortSignal.timeout(timeoutMs),
+      },
+      (res) => {
+        const statusCode = res.statusCode ?? 0;
+        if (statusCode >= 300 && statusCode < 400) {
+          res.resume();
+          reject(new BlockedEndpointError("redirect", "webhook endpoint attempted redirect"));
+          return;
+        }
+        const chunks: Buffer[] = [];
+        res.on("data", (chunk: Buffer | string) => {
+          chunks.push(typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk);
+        });
+        res.on("end", () => {
+          resolve({
+            statusCode,
+            body: Buffer.concat(chunks).toString("utf8"),
+            ok: statusCode >= 200 && statusCode < 300,
+          });
+        });
+        res.on("error", reject);
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
 }
 
 async function hasCapability(
@@ -104,7 +199,7 @@ function errorResponse(error: unknown): Response {
       { status: 400, headers: { "content-type": "application/json" } },
     );
   }
-  if (error instanceof ValidationError || error instanceof z.ZodError) {
+  if (error instanceof ValidationError) {
     return new Response(JSON.stringify({ error: "invalid request", code: "VALIDATION" }), {
       status: 400,
       headers: { "content-type": "application/json" },
@@ -190,7 +285,7 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
           if (!allowed) {
             throw new PermissionError("missing webhook:subscribe");
           }
-          const body = createSubscriptionBody.parse(await c.req.json());
+          const body = decodeOrThrow(CreateSubscriptionBodySchema, await c.req.json());
           // Fail fast with a clear 400 before the row is even inserted —
           // an attacker that probes many endpoints shouldn't be able to
           // pollute `webhook_subscriptions` with blocked URLs.
@@ -231,7 +326,7 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
         }
         try {
           await assertPrincipalInOrg(principal, ctx.db.query.bind(ctx.db));
-          const includeDisabled = boolQuerySchema.parse(c.req.query("includeDisabled")) === "true";
+          const includeDisabled = decodeOrThrow(BoolQuerySchema, c.req.query("includeDisabled")) === "true";
           const canReadAll = await hasCapability(principal, "webhook:read", ctx.service.checkGrant.bind(ctx.service));
           const params: Array<string | number | null> = [principal.orgId];
           let sql = `SELECT id,org_id,actor_id,endpoint,event_types_json,stream_id,enabled,created_at
@@ -270,7 +365,7 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
         }
         try {
           await assertPrincipalInOrg(principal, ctx.db.query.bind(ctx.db));
-          const body = updateSubscriptionBody.parse(await c.req.json());
+          const body = decodeOrThrow(UpdateSubscriptionBodySchema, await c.req.json());
           const canReadAll = await hasCapability(principal, "webhook:read", ctx.service.checkGrant.bind(ctx.service));
           const existing = await ctx.db.query<{ org_id: string; actor_id: string }>(
             "SELECT org_id,actor_id FROM webhook_subscriptions WHERE id=?",
@@ -358,24 +453,24 @@ export function webhookPlugin(options?: Record<string, unknown>): ServerPlugin {
           headers["x-message-layer-signature"] = createHmac("sha256", sub.secret).update(body).digest("hex");
         }
         try {
-          // Re-check every delivery: DNS records may have changed since the
-          // subscription was created (the classic DNS-rebinding angle) and
-          // the plugin may have been reconfigured to a stricter policy. We
-          // still have a small TOCTOU window between this resolve and the
-          // socket connect inside `fetch`, but the check closes the main
-          // hole (subscribe-then-exfiltrate) without requiring a bespoke
-          // connection dispatcher.
-          await assertWebhookEndpointSafe(sub.endpoint, endpointCheckOptions);
-          const response = await fetch(sub.endpoint, {
-            method: "POST",
-            headers,
-            body,
-            redirect: endpointCheckOptions.allowPrivateNetworks ? "follow" : "error",
-            signal: AbortSignal.timeout(timeoutMs),
-          });
-          statusCode = response.status;
-          responseBody = await response.text();
-          success = response.ok;
+          if (endpointCheckOptions.allowPrivateNetworks) {
+            const response = await fetch(sub.endpoint, {
+              method: "POST",
+              headers,
+              body,
+              redirect: "follow",
+              signal: AbortSignal.timeout(timeoutMs),
+            });
+            statusCode = response.status;
+            responseBody = await response.text();
+            success = response.ok;
+          } else {
+            const resolved = await resolveSafeWebhookEndpoint(sub.endpoint, endpointCheckOptions);
+            const response = await dispatchPinnedWebhookRequest(resolved, headers, body, timeoutMs);
+            statusCode = response.statusCode;
+            responseBody = response.body;
+            success = response.ok;
+          }
         } catch (error) {
           if (error instanceof BlockedEndpointError) {
             errorMessage = `${error.code}: ${error.message}`;

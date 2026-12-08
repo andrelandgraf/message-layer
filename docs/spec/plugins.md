@@ -87,7 +87,7 @@ type ServerPlugin = {
 
 ```typescript
 type PluginRuntimeContext = {
-  app: Hono;            // Hono HTTP application — mount routes here
+  app: MessageLayerHttpApp; // Effect HTTP application — mount routes here
   db: SqlDatabase;      // raw DB access (use sparingly; prefer service methods)
   service: MessageLayerService; // the core service
   bus: EventBus;        // in-process event bus
@@ -100,7 +100,7 @@ type PluginRuntimeContext = {
 
 ### `wrapFetch`
 
-`ctx.wrapFetch` wraps the Hono app's `fetch` handler with a middleware function.
+`ctx.wrapFetch` wraps the HTTP app's `fetch` handler with a middleware function.
 Wrappers are applied in declaration order (first plugin = outermost wrapper).
 
 ```typescript
