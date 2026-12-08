@@ -211,8 +211,11 @@ const main = async (): Promise<void> => {
       rmSync(artifactsDir, { recursive: true, force: true });
     });
 
-    if (cleanupErrors.length > 0 && runError === undefined) {
-      throw new AggregateError(cleanupErrors, "Neon BaaS smoke cleanup failed");
+    if (cleanupErrors.length > 0) {
+      throw new AggregateError(
+        runError === undefined ? cleanupErrors : [runError, ...cleanupErrors],
+        "Neon BaaS smoke cleanup failed",
+      );
     }
   }
 };

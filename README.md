@@ -429,13 +429,6 @@ Uses the same storage adapter that backs artifacts — configure S3 for artifact
 - Adds `POST /v1/durable-streams-storage/:id/close` — close + write manifest
 - Adds `POST /v1/durable-streams-storage/:id/commit` — assemble + post as a single channel message
 
-#### `neon-durable-streams`
-Transport adapter and server plugin backed by [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) (Neon's embeddable Durable Streams protocol server on Lakebase Postgres, Neon Object Storage, and Neon Realtime). Provides a best-effort, post-commit per-process mirror of `message-layer` stream `DomainEvent`s into `/v1/stream/streams/<streamId>` (core SQL event replay remains canonical) and enforces `message-layer` stream privacy (`assertCanReadStream`) on reads with bounded live sessions.
-
-- Import transport, `migrateNeonDurableStreams`, and Effect read client from `message-layer/transports/neon-durable-streams`
-- Import server plugin from `message-layer/plugins/neon-durable-streams` (or register `"neon-durable-streams"` in `plugins`; `autoMigrate` defaults to `false` so migrations run explicitly at deploy time, and `plugin.getTransport()?.maintain()` exposes scheduled maintenance)
-- Mounts `GET /v1/stream/streams/<streamId>?offset=-1` and `GET /v1/stream/_health`; live reads (`live=long-poll|sse`) require programmatic `neonDurableStreamsPlugin({ live: { notifier } })`
-
 ```typescript
 import { durableStreamsStoragePlugin } from "message-layer/plugins/durable-streams-storage";
 import { s3 } from "message-layer/storage/s3";
@@ -447,6 +440,13 @@ await startServer({
   plugins: [durableStreamsStoragePlugin()],
 });
 ```
+
+#### `neon-durable-streams`
+Transport adapter and server plugin backed by [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) (Neon's embeddable Durable Streams protocol server on Lakebase Postgres, Neon Object Storage, and Neon Realtime). Provides a best-effort, post-commit per-process mirror of `message-layer` stream `DomainEvent`s into `/v1/stream/streams/<streamId>` (core SQL event replay remains canonical) and enforces `message-layer` stream privacy (`assertCanReadStream`) on reads with bounded live sessions.
+
+- Import transport, `migrateNeonDurableStreams`, and Effect read client from `message-layer/transports/neon-durable-streams`
+- Import server plugin from `message-layer/plugins/neon-durable-streams` (or register `"neon-durable-streams"` in `plugins`; `autoMigrate` defaults to `false` so migrations run explicitly at deploy time, and `plugin.getTransport()?.maintain()` exposes scheduled maintenance)
+- Mounts `GET /v1/stream/streams/<streamId>?offset=-1` and `GET /v1/stream/_health`; live reads (`live=long-poll|sse`) require programmatic `neonDurableStreamsPlugin({ live: { notifier } })`
 
 ---
 
