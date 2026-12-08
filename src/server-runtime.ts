@@ -1,5 +1,5 @@
 import { createServer } from "node:http";
-import type { Server as HttpServer } from "node:http";
+import type { Server as HttpServer, RequestListener } from "node:http";
 import { NodeHttpServer } from "@effect/platform-node";
 import { Exit, Predicate, Schema, Scope } from "effect";
 import { loadServerConfig } from "./config.js";
@@ -98,6 +98,55 @@ const closeServer = async (server: HttpServer): Promise<void> => {
   await promise;
 };
 
+const createHttpServer = (nodeHandler: RequestListener): HttpServer =>
+  createServer((req, res) => {
+    const controller = new AbortController();
+
+    const abortOnDisconnect = () => {
+      if (!res.writableEnded) {
+        controller.abort();
+      }
+    };
+
+    res.once("close", abortOnDisconnect);
+    req.once("aborted", abortOnDisconnect);
+    registerNodeRequestAbortSignal(req, controller.signal);
+    nodeHandler(req, res);
+  });
+
+const attachUnclaimedUpgradeFallback = (httpServer: HttpServer): void => {
+  // Close upgrade sockets that no plugin claimed so clients fail fast instead of hanging.
+  httpServer.on("upgrade", (_req, socket) => {
+    setImmediate(() => {
+      const bytesWritten =
+        "bytesWritten" in socket && Predicate.isNumber(socket.bytesWritten)
+          ? socket.bytesWritten
+          : 0;
+
+      if (
+        !socket.destroyed &&
+        socket.writable &&
+        bytesWritten === 0 &&
+        socket.listenerCount("data") === 0
+      ) {
+        socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+        socket.destroy();
+      }
+    });
+  });
+};
+
+const resolveBoundPort = (httpServer: HttpServer, fallbackPort: number): number => {
+  const address = httpServer.address();
+
+  return address !== null &&
+    Predicate.isObject(address) &&
+    "port" in address &&
+    Predicate.isNumber(address.port)
+    ? address.port
+    : fallbackPort;
+};
+
 export const startServer = async (options: StartServerOptions = {}): Promise<RunningServer> => {
   const env = options.env ?? process.env;
   const config: ServerConfig = options.config ?? loadServerConfig(env);
@@ -138,32 +187,15 @@ export const startServer = async (options: StartServerOptions = {}): Promise<Run
     NodeHttpServer.makeHandler(toEffectWebHandler(app), { scope: serverScope }),
   );
 
-  const httpServer = createServer((req, res) => {
-    const controller = new AbortController();
-
-    const abortOnDisconnect = () => {
-      if (!res.writableEnded) {
-        controller.abort();
-      }
-    };
-
-    res.once("close", abortOnDisconnect);
-    req.once("aborted", abortOnDisconnect);
-    registerNodeRequestAbortSignal(req, controller.signal);
-    nodeHandler(req, res);
-  });
+  const httpServer = createHttpServer(nodeHandler);
 
   const port = options.port ?? config.port;
 
   await listenServer(httpServer, port);
   await notifyPluginsServerBound(plugins, httpServer);
+  attachUnclaimedUpgradeFallback(httpServer);
 
-  const address = httpServer.address();
-
-  const resolvedPort =
-    address !== null && Predicate.isObject(address) && "port" in address && Predicate.isNumber(address.port)
-      ? address.port
-      : port;
+  const resolvedPort = resolveBoundPort(httpServer, port);
 
   return {
     config,

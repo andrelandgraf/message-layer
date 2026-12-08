@@ -725,15 +725,16 @@ URL since headers are not available on browser WebSocket upgrades.
 
 ## Error handling
 
-All SDK methods throw when the server returns a non-2xx response. The error
-message contains the HTTP status code and the response body:
+All SDK methods throw `MessageLayerHttpError` when the server returns a non-2xx
+response, exposing both `status` and `body`:
 
 ```typescript
-// "message-layer 401: {"error":"invalid api key"}"
+import { MessageLayerHttpError } from "message-layer/sdk";
+
 try {
   await client.listChannels();
 } catch (err) {
-  if ((err as Error).message.includes("401")) {
+  if (err instanceof MessageLayerHttpError && err.status === 401) {
     // handle auth failure
   }
 }

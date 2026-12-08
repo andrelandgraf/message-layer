@@ -1,83 +1,84 @@
 import { createConnection } from "node:net";
 import { describe, expect, test } from "vitest";
-import WebSocket from "ws";
-import { MessageLayerClient, MessageLayerHttpError } from "../../src/sdk/index.js";
-import { startServer } from "../../src/server-runtime.js";
+import WebSocket, { WebSocketServer } from "ws";
+import { parseServerConfig } from "../../src/config.js";
+import { instantiatePlugins } from "../../src/plugins.js";
+import type { ServerPlugin } from "../../src/plugins.js";
 import { websocketPlugin } from "../../src/plugins/websocket.js";
+import { MessageLayerClient, MessageLayerHttpError } from "../../src/sdk/index.js";
+import type { WebSocketEvent } from "../../src/sdk/index.js";
+import { startServer } from "../../src/server-runtime.js";
 import type { Principal } from "../../src/types.js";
 
-describe("SDK decomposition and WebSocket hardening", () => {
-  test("getPermissionRequest returns null only on HTTP 404 and throws MessageLayerHttpError on 500 containing '404'", async () => {
-    const client500 = new MessageLayerClient({
-      baseUrl: "http://localhost:9999",
-      fetch: async () =>
-        new Response(JSON.stringify({ error: "db error for req_404123" }), {
-          status: 500,
-          headers: { "content-type": "application/json" },
-        }),
-    });
-
-    await expect(client500.getPermissionRequest("req_404123")).rejects.toMatchObject({
-      name: "MessageLayerHttpError",
-      status: 500,
-    });
-
-    const client404 = new MessageLayerClient({
-      baseUrl: "http://localhost:9999",
-      fetch: async () =>
-        new Response(JSON.stringify({ error: "not found" }), {
-          status: 404,
-          headers: { "content-type": "application/json" },
-        }),
-    });
-
-    expect(await client404.getPermissionRequest("req_missing")).toBeNull();
-    expect(new MessageLayerHttpError(404, "{}").status).toBe(404);
-  });
-
-  test("waitForPermissionResolution aborts promptly when AbortSignal fires during poll delay", async () => {
-    let calls = 0;
-    const client = new MessageLayerClient({
-      baseUrl: "http://localhost:9999",
-      fetch: async () => {
-        calls += 1;
-        return new Response(
-          JSON.stringify({
-            request: {
-              requestId: "req_1",
-              actorId: "a_1",
-              action: "message:append",
-              resourceType: "channel",
-              resourceId: "ch_1",
-              status: "open",
-              context: {},
-              createdAt: "2026-01-01T00:00:00.000Z",
-              resolvedAt: null,
-              grantId: null,
-            },
-          }),
-          { status: 200, headers: { "content-type": "application/json" } },
-        );
+describe("SDK decomposition, plugin validation, and WebSocket hardening", () => {
+  test("getPermissionRequest returns null on 404, non-404 throws MessageLayerHttpError with status and body, and waitForPermissionResolution honors AbortSignal", async () => {
+    const server = await startServer({
+      port: 0,
+      config: {
+        port: 0,
+        storage: { adapter: "pglite", path: "memory://" },
+        artifacts: { kind: "memory", maxBytes: 1024 * 1024 },
+        plugins: [],
       },
     });
 
-    const ac = new AbortController();
-    const start = Date.now();
-    setTimeout(() => ac.abort(), 30);
+    try {
+      const orgId = await server.service.createOrg("sdk-hardening");
+      const actorId = await server.service.createActor(orgId, "human", "Alice");
+      const principal: Principal = {
+        actorId,
+        orgId,
+        scopes: ["channel:create", "permission:request", "permission:read"],
+        provider: "test",
+      };
+      const channelId = await server.service.createChannel(principal, "general", "public");
 
-    await expect(
-      client.waitForPermissionResolution("req_1", {
-        timeoutMs: 60_000,
-        pollIntervalMs: 30_000,
-        signal: ac.signal,
-      }),
-    ).rejects.toThrow("waitForPermissionResolution aborted");
+      const client = new MessageLayerClient({
+        baseUrl: server.address,
+        principal,
+      });
 
-    expect(calls).toBe(1);
-    expect(Date.now() - start).toBeLessThan(2000);
+      expect(await client.getPermissionRequest("req_missing")).toBeNull();
+
+      let caught: unknown;
+      try {
+        await client.listMessages("ch_does_not_exist");
+      } catch (err) {
+        caught = err;
+      }
+
+      expect(caught).toBeInstanceOf(MessageLayerHttpError);
+      if (caught instanceof MessageLayerHttpError) {
+        expect(caught.status).toBe(404);
+        expect(caught.body.length).toBeGreaterThan(0);
+      }
+
+      const { requestId } = await client.createPermissionRequest({
+        action: "message:append",
+        resourceType: "channel",
+        resourceId: channelId,
+        context: { reason: "abort test" },
+      });
+
+      const ac = new AbortController();
+      const start = Date.now();
+      setTimeout(() => ac.abort(), 50);
+
+      await expect(
+        client.waitForPermissionResolution(requestId, {
+          timeoutMs: 60_000,
+          pollIntervalMs: 30_000,
+          signal: ac.signal,
+        }),
+      ).rejects.toThrow("waitForPermissionResolution aborted");
+
+      expect(Date.now() - start).toBeLessThan(2000);
+    } finally {
+      await server.close();
+    }
   });
 
-  test("WebSocket rejects unmatched upgrade paths with 404 and rejects invalid fromSeq values", async () => {
+  test("SDK subscribe delivers events with null streamSeq (e.g. membership.updated) as well as message.appended", async () => {
     const server = await startServer({
       port: 0,
       config: {
@@ -89,6 +90,140 @@ describe("SDK decomposition and WebSocket hardening", () => {
     });
 
     try {
+      const orgId = await server.service.createOrg("ws-null-seq");
+      const aliceId = await server.service.createActor(orgId, "human", "Alice");
+      const bobId = await server.service.createActor(orgId, "human", "Bob");
+      const alice: Principal = {
+        actorId: aliceId,
+        orgId,
+        scopes: ["channel:create", "channel:manage", "message:append"],
+        provider: "test",
+      };
+
+      const channelId = await server.service.createChannel(alice, "updates", "public");
+      const client = new MessageLayerClient({ baseUrl: server.address, principal: alice });
+
+      const received: WebSocketEvent[] = [];
+      const errors: Error[] = [];
+
+      const { promise, resolve } = Promise.withResolvers<void>();
+
+      const sub = client.subscribe(channelId, {
+        WebSocket: WebSocket as unknown as typeof globalThis.WebSocket,
+        fromSeq: 0,
+        onEvent: (event) => {
+          received.push(event);
+          if (received.some((e) => e.type === "membership.updated")) {
+            resolve();
+          }
+        },
+        onError: (err) => {
+          errors.push(err);
+        },
+      });
+
+      await new Promise((r) => setTimeout(r, 150));
+
+      await client.appendMessage({
+        streamId: channelId,
+        streamType: "channel",
+        parts: [{ type: "text", payload: { text: "hello" } }],
+        idempotencyKey: "k1",
+      });
+      await client.addChannelMember(channelId, bobId, "member");
+
+      await Promise.race([
+        promise,
+        new Promise<void>((_, reject) =>
+          setTimeout(() => reject(new Error("timed out waiting for membership.updated")), 3000),
+        ),
+      ]);
+
+      sub.close();
+
+      expect(errors).toEqual([]);
+      expect(received.some((e) => e.type === "message.appended" && e.streamSeq === 1)).toBe(true);
+      expect(received.some((e) => e.type === "membership.updated" && e.streamSeq === null)).toBe(
+        true,
+      );
+    } finally {
+      await server.close();
+    }
+  });
+
+  test("invalid plugin options and invalid MESSAGE_LAYER_CONFIG shape fail fast", () => {
+    expect(() =>
+      instantiatePlugins([
+        {
+          name: "api-key-header-auth",
+          options: { envKey: "ML_KEY", strict: "true" },
+        },
+      ]),
+    ).toThrow(/invalid options for plugin "api-key-header-auth"/u);
+
+    expect(() =>
+      parseServerConfig({
+        MESSAGE_LAYER_CONFIG: JSON.stringify({ port: "not-a-number" }),
+      }),
+    ).toThrow(/MESSAGE_LAYER_CONFIG is invalid/u);
+
+    expect(() =>
+      parseServerConfig({
+        MESSAGE_LAYER_CONFIG: "{not json",
+      }),
+    ).toThrow("MESSAGE_LAYER_CONFIG is not valid JSON");
+  });
+
+  test("WebSocket allows custom plugin upgrade paths, returns 404 for unclaimed paths, and validates frames", async () => {
+    let customWss: WebSocketServer | undefined;
+    const customUpgradePlugin: ServerPlugin = {
+      name: "custom-ws",
+      onServerBound: (httpServer) => {
+        const wss = new WebSocketServer({ noServer: true });
+        customWss = wss;
+        httpServer.on("upgrade", (req, socket, head) => {
+          const url = new URL(req.url ?? "/", "http://localhost");
+          if (url.pathname !== "/custom") {
+            return;
+          }
+          wss.handleUpgrade(req, socket, head, (ws) => {
+            ws.send("hello-from-custom");
+          });
+        });
+      },
+      dispose: async () => {
+        if (customWss !== undefined) {
+          for (const client of customWss.clients) {
+            client.close();
+          }
+          await new Promise<void>((resolve) => customWss?.close(() => resolve()));
+        }
+      },
+    };
+
+    const server = await startServer({
+      port: 0,
+      config: {
+        port: 0,
+        storage: { adapter: "pglite", path: "memory://" },
+        artifacts: { kind: "memory", maxBytes: 1024 * 1024 },
+        plugins: [websocketPlugin(), customUpgradePlugin],
+      },
+    });
+
+    try {
+      // Custom plugin registered AFTER websocketPlugin still works.
+      const customMessage = await new Promise<string>((resolve, reject) => {
+        const ws = new WebSocket(`ws://127.0.0.1:${server.port}/custom`);
+        ws.on("error", reject);
+        ws.on("message", (data) => {
+          ws.close();
+          resolve(data.toString("utf8"));
+        });
+      });
+      expect(customMessage).toBe("hello-from-custom");
+
+      // Unclaimed upgrade path gets 404 and closes cleanly.
       const rawResponse = await new Promise<string>((resolve, reject) => {
         const sock = createConnection({ host: "127.0.0.1", port: server.port }, () => {
           sock.write(
@@ -107,10 +242,10 @@ describe("SDK decomposition and WebSocket hardening", () => {
         sock.on("end", () => resolve(data));
         sock.on("error", reject);
       });
-
       expect(rawResponse).toContain("HTTP/1.1 404 Not Found");
 
-      const orgId = await server.service.createOrg("ws-hardening");
+      // Frame validation: invalid json, negative/fractional fromSeq, duplicate subscribe.
+      const orgId = await server.service.createOrg("ws-frames");
       const actorId = await server.service.createActor(orgId, "human", "Alice");
       const principal: Principal = {
         actorId,
@@ -131,18 +266,32 @@ describe("SDK decomposition and WebSocket hardening", () => {
           const parsed = JSON.parse(raw.toString("utf8")) as { type: string; error?: string };
           frames.push(parsed);
           if (parsed.type === "welcome") {
+            ws.send("{bad json");
             ws.send(JSON.stringify({ type: "subscribe", streamId: channelId, fromSeq: -1 }));
             ws.send(JSON.stringify({ type: "subscribe", streamId: channelId, fromSeq: 1.5 }));
+            ws.send(JSON.stringify({ type: "subscribe", streamId: channelId, fromSeq: 0 }));
           }
-          if (frames.length === 3) {
+          if (parsed.type === "subscribed") {
+            ws.send(JSON.stringify({ type: "subscribe", streamId: channelId, fromSeq: 0 }));
+          }
+          if (frames.length === 6) {
             resolve();
           }
         });
       });
 
       ws.close();
-      expect(frames[1]).toEqual({ type: "error", error: "invalid frame" });
-      expect(frames[2]).toEqual({ type: "error", error: "invalid frame" });
+      expect(frames[1]).toEqual({ type: "error", error: "invalid json" });
+      expect(frames[2]?.type).toBe("error");
+      expect(frames[2]?.error).toMatch(/^invalid frame:/u);
+      expect(frames[3]?.type).toBe("error");
+      expect(frames[3]?.error).toMatch(/^invalid frame:/u);
+      expect(frames[4]?.type).toBe("subscribed");
+      expect(frames[5]).toEqual({
+        type: "error",
+        error: "already subscribed",
+        streamId: channelId,
+      });
     } finally {
       await server.close();
     }

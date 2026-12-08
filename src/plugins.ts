@@ -1,6 +1,7 @@
 import type { Server as HttpServer } from "node:http";
 import { Predicate, Result, Schema } from "effect";
 import type { ServerConfig } from "./config.js";
+import { formatSchemaError } from "./core/schemas.js";
 import type { JsonObject } from "./core/schemas.js";
 import type { SqlDatabase } from "./db.js";
 import type { EventBus } from "./event-bus.js";
@@ -87,14 +88,24 @@ const PrincipalTokenAuthOptionsSchema = Schema.Struct({
   replayWindowSeconds: Schema.optional(Schema.Finite),
 });
 
-const decodeOptional = <A, I>(schema: Schema.Codec<A, I>, raw: JsonObject | undefined): A | undefined => {
+const decodeOptional = <A, I>(
+  pluginName: string,
+  schema: Schema.Codec<A, I>,
+  raw: JsonObject | undefined,
+): A | undefined => {
   if (raw === undefined) {
     return undefined;
   }
 
   const decoded = Schema.decodeUnknownResult(schema)(raw);
 
-  return Result.isSuccess(decoded) ? decoded.success : undefined;
+  if (Result.isFailure(decoded)) {
+    throw new Error(
+      `invalid options for plugin "${pluginName}": ${formatSchemaError(decoded.failure)}`,
+    );
+  }
+
+  return decoded.success;
 };
 
 const runSequentially = async <T>(
@@ -112,11 +123,11 @@ const runSequentially = async <T>(
 
 export const builtInPluginFactories = {
   "request-logging": (options?: JsonObject) =>
-    requestLoggingPlugin(decodeOptional(RequestLoggingOptionsSchema, options)),
+    requestLoggingPlugin(decodeOptional("request-logging", RequestLoggingOptionsSchema, options)),
   "health-meta": (options?: JsonObject) =>
-    healthMetaPlugin(decodeOptional(HealthMetaOptionsSchema, options)),
+    healthMetaPlugin(decodeOptional("health-meta", HealthMetaOptionsSchema, options)),
   "api-key-header-auth": (options?: JsonObject) => {
-    const opts = decodeOptional(ApiKeyOptionsSchema, options);
+    const opts = decodeOptional("api-key-header-auth", ApiKeyOptionsSchema, options);
 
     return apiKeyAuthPlugin(
       opts === undefined
@@ -131,7 +142,7 @@ export const builtInPluginFactories = {
     );
   },
   "principal-token-auth": (options?: JsonObject) => {
-    const opts = decodeOptional(PrincipalTokenAuthOptionsSchema, options);
+    const opts = decodeOptional("principal-token-auth", PrincipalTokenAuthOptionsSchema, options);
 
     return principalTokenAuthPlugin(
       opts === undefined
@@ -149,16 +160,20 @@ export const builtInPluginFactories = {
     );
   },
   "event-logger": (options?: JsonObject) =>
-    eventLoggerPlugin(decodeOptional(EventLoggerOptionsSchema, options)),
+    eventLoggerPlugin(decodeOptional("event-logger", EventLoggerOptionsSchema, options)),
   memory: (options?: JsonObject) => memoryPlugin(options),
   search: (options?: JsonObject) => searchPlugin(options),
   webhooks: (options?: JsonObject) => webhookPlugin(options),
   "durable-streams": (options?: JsonObject) => durableStreamsPlugin(options),
   "durable-streams-storage": (options?: JsonObject) => durableStreamsStoragePlugin(options),
   websocket: (options?: JsonObject) =>
-    websocketPlugin(decodeOptional(WebSocketOptionsSchema, options)),
+    websocketPlugin(decodeOptional("websocket", WebSocketOptionsSchema, options)),
   "telegram-bridge": (options?: JsonObject) => telegramBridgePlugin(options),
 } satisfies Record<string, PluginFactory>;
+
+const builtInFactoryMap: ReadonlyMap<string, PluginFactory> = new Map(
+  Object.entries(builtInPluginFactories),
+);
 
 export type PluginSpec =
   | string
@@ -180,18 +195,8 @@ const isPluginInstance = (spec: PluginSpec): spec is ServerPlugin => {
   );
 };
 
-const lookupBuiltInFactory = (name: string): PluginFactory | undefined => {
-  if (Object.hasOwn(builtInPluginFactories, name)) {
-    const entries: readonly (readonly [string, PluginFactory])[] =
-      Object.entries(builtInPluginFactories);
-
-    const match = entries.find(([key]) => key === name);
-
-    return match?.[1];
-  }
-
-  return undefined;
-};
+const lookupBuiltInFactory = (name: string): PluginFactory | undefined =>
+  builtInFactoryMap.get(name);
 
 export const instantiatePlugins = (specs: readonly PluginSpec[]): ServerPlugin[] =>
   specs.map((spec) => {

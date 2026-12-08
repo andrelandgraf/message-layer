@@ -134,7 +134,6 @@ export const MessageRecordSchema = Schema.Struct({
 });
 
 export const StreamEventSchema = Schema.Struct({
-  id: Schema.optional(Schema.String),
   type: Schema.String,
   streamSeq: NullableFinite,
   createdAt: Schema.String,
@@ -244,7 +243,7 @@ export const AppendMessageWireResponseSchema = Schema.Struct({
 export const WebSocketEventSchema = Schema.Struct({
   type: Schema.String,
   payload: JsonRecordSchema,
-  streamSeq: Schema.Finite,
+  streamSeq: NullableFinite,
   createdAt: Schema.String,
 });
 

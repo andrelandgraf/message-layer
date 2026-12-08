@@ -183,7 +183,6 @@ export type WebhookSubscriptionInput = {
 };
 
 export type StreamEvent = {
-  readonly id?: string;
   readonly type: string;
   readonly streamSeq: number | null;
   readonly createdAt: string;
@@ -253,6 +252,7 @@ export type RegisterArtifactInput = {
   readonly streamType: "channel" | "thread";
   readonly filename: string;
   readonly contentType: string;
+  /** Raw bytes or a base64-encoded string. */
   readonly content: Uint8Array | string;
   readonly sha256?: string;
 };
@@ -260,7 +260,7 @@ export type RegisterArtifactInput = {
 export type WebSocketEvent = {
   readonly type: string;
   readonly payload: JsonObject;
-  readonly streamSeq: number;
+  readonly streamSeq: number | null;
   readonly createdAt: string;
 };
 

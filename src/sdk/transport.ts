@@ -6,11 +6,13 @@ import type { MessageLayerClientOptions, WebSocketEvent, WebSocketHandle } from 
 
 export class MessageLayerHttpError extends Error {
   readonly status: number;
+  readonly body: string;
 
   constructor(status: number, bodyText: string) {
     super(`message-layer ${status}: ${bodyText}`);
     this.name = "MessageLayerHttpError";
     this.status = status;
+    this.body = bodyText;
   }
 }
 
@@ -161,12 +163,18 @@ export class SdkTransport {
       const parsed = parseRawResponse(String(msg.data));
 
       if (!parsed.ok) {
+        options.onError?.(new Error("WebSocket received invalid JSON frame"));
+
         return;
       }
 
       const decoded = Schema.decodeUnknownResult(WebSocketFrameSchema)(parsed.value);
 
       if (Result.isFailure(decoded)) {
+        options.onError?.(
+          new Error(`WebSocket received unexpected frame: ${formatSchemaError(decoded.failure)}`),
+        );
+
         return;
       }
 

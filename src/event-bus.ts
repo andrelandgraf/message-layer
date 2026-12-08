@@ -33,6 +33,10 @@ const matchesFilter = (filter: EventBusFilter | undefined, event: DomainEvent): 
   return true;
 };
 
+/**
+ * In-process pub/sub bus. Listener errors are isolated and logged so a misbehaving
+ * subscriber (e.g. a plugin hook) never disrupts domain mutations or other listeners.
+ */
 export class InProcessEventBus implements EventBus {
   private readonly listeners = new Set<{
     readonly fn: EventListener;

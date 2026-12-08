@@ -74,9 +74,13 @@ const extractMessageToolCalls = (event: MessageUpdateEvent): MessagePart[] => {
   });
 };
 
+const MessageTimestampSchema = Schema.Struct({
+  timestamp: Schema.Finite,
+});
+
 const extractMessageKey = (event: MessageUpdateEvent): string => {
-  const decodedMsg = Schema.decodeUnknownResult(AssistantMessageSchema)(event.message);
-  const timestamp = Result.isSuccess(decodedMsg) ? decodedMsg.success.timestamp : undefined;
+  const decoded = Schema.decodeUnknownResult(MessageTimestampSchema)(event.message);
+  const timestamp = Result.isSuccess(decoded) ? decoded.success.timestamp : undefined;
 
   return String(timestamp ?? randomUUID());
 };

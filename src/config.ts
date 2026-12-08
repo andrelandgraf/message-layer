@@ -1,5 +1,5 @@
 import { Result, Schema } from "effect";
-import { JsonRecordSchema } from "./core/schemas.js";
+import { JsonRecordSchema, formatSchemaError } from "./core/schemas.js";
 import type { JsonObject } from "./core/schemas.js";
 import type { SqlAdapter } from "./db.js";
 import { DEFAULT_ARTIFACT_MAX_BYTES } from "./storage.js";
@@ -185,6 +185,24 @@ export const defaultServerConfig = (env: NodeJS.ProcessEnv = process.env): Serve
   };
 };
 
+const decodeRawServerConfig = (raw: string): typeof RawServerConfigSchema.Type => {
+  let rawJson: unknown = undefined;
+
+  try {
+    rawJson = JSON.parse(raw);
+  } catch {
+    throw new Error("MESSAGE_LAYER_CONFIG is not valid JSON");
+  }
+
+  const decoded = Schema.decodeUnknownResult(RawServerConfigSchema)(rawJson);
+
+  if (Result.isFailure(decoded)) {
+    throw new Error(`MESSAGE_LAYER_CONFIG is invalid: ${formatSchemaError(decoded.failure)}`);
+  }
+
+  return decoded.success;
+};
+
 export const parseServerConfig = (env: NodeJS.ProcessEnv = process.env): ServerConfig => {
   const raw = env.MESSAGE_LAYER_CONFIG;
 
@@ -192,13 +210,7 @@ export const parseServerConfig = (env: NodeJS.ProcessEnv = process.env): ServerC
     return defaultServerConfig(env);
   }
 
-  const decoded = Schema.decodeResult(Schema.fromJsonString(RawServerConfigSchema))(raw);
-
-  if (Result.isFailure(decoded)) {
-    throw new Error("MESSAGE_LAYER_CONFIG is not valid JSON");
-  }
-
-  const parsed = decoded.success;
+  const parsed = decodeRawServerConfig(raw);
   const defaults = defaultServerConfig(env);
 
   const adapter = parseStorageAdapter(

@@ -68,6 +68,7 @@ export type AgentSessionDriver = {
 export type KernelConfig = {
   readonly baseUrl: string;
   readonly agentPrincipal: KernelPrincipal;
+  /** Admin principal used to approve tool-call requests (must hold `grant:create`). */
   readonly adminPrincipal: KernelPrincipal;
   readonly streamId: string;
   readonly streamType: "channel" | "thread";

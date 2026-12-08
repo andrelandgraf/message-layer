@@ -140,6 +140,7 @@ export const createStorageAdapter = (config: StorageConfig): StorageAdapter => {
   }
 
   if (config.kind === "s3") {
+    // Loaded dynamically in startServer() so @aws-sdk/client-s3 stays off the cold path when unused.
     throw new Error(
       "S3 storage must be configured via startServer() or createS3StorageAdapter(). " +
         "Import S3StorageAdapter from 'message-layer/storage/s3'.",
@@ -149,5 +150,9 @@ export const createStorageAdapter = (config: StorageConfig): StorageAdapter => {
   throw new Error(`unsupported storage kind: ${String(config.kind)}`);
 };
 
+/**
+ * Partition object keys by orgId and a 2-char shard prefix so org data remains isolated
+ * and object listings do not concentrate in a single prefix.
+ */
 export const deriveStorageKey = (orgId: string, artifactId: string): string =>
   `${orgId}/${artifactId.slice(0, 2)}/${artifactId}`;

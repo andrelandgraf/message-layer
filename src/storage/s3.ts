@@ -35,11 +35,13 @@ export class S3StorageAdapter implements StorageAdapter {
 
     if (opts.endpoint !== undefined && opts.endpoint.length > 0) {
       clientCfg.endpoint = opts.endpoint;
+      // Custom S3-compatible endpoints (MinIO, R2, Tigris) typically require path-style addressing.
       clientCfg.forcePathStyle = opts.forcePathStyle ?? true;
     } else if (opts.forcePathStyle !== undefined) {
       clientCfg.forcePathStyle = opts.forcePathStyle;
     }
 
+    // Omit credentials to fall back to the default AWS SDK credential chain (env/IAM/instance profile).
     if (opts.credentials !== undefined) {
       clientCfg.credentials = opts.credentials;
     }

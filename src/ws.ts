@@ -3,7 +3,7 @@ import type { Socket } from "node:net";
 import { Predicate, Result, Schema } from "effect";
 import { WebSocketServer } from "ws";
 import type { RawData, WebSocket } from "ws";
-import { NonNegativeIntSchema } from "./core/schemas.js";
+import { NonNegativeIntSchema, formatSchemaError } from "./core/schemas.js";
 import type { EventBus } from "./event-bus.js";
 import { isWebSocketEventDeliverable } from "./event-support.js";
 import { parsePrincipalHeader } from "./http/helpers.js";
@@ -155,7 +155,23 @@ const deliverLiveEvent = async (
   ctx.send({ type: "event", event });
 };
 
+const sendSubscribeError = (send: SendFrame, error: Error): void => {
+  if (error instanceof PermissionError) {
+    send({ type: "error", error: error.message, code: "PERMISSION_DENIED" });
+  } else if (error instanceof NotFoundError) {
+    send({ type: "error", error: error.message, code: "NOT_FOUND" });
+  } else {
+    send({ type: "error", error: error.message });
+  }
+};
+
 const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): Promise<void> => {
+  if (ctx.subscriptions.has(msg.streamId)) {
+    ctx.send({ type: "error", error: "already subscribed", streamId: msg.streamId });
+
+    return;
+  }
+
   const fromSeq = msg.fromSeq ?? 0;
 
   try {
@@ -179,8 +195,6 @@ const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): P
       }
     }
 
-    ctx.subscriptions.get(msg.streamId)?.unsubscribe();
-
     const target: LiveSubscriptionTarget = {
       streamId: msg.streamId,
       streamType: resolvedStreamType,
@@ -201,30 +215,42 @@ const handleSubscribe = async (ctx: ConnectionContext, msg: SubscribeMessage): P
     });
     ctx.send({ type: "subscribed", streamId: msg.streamId, lastSeq: state.lastSeq });
   } catch (error) {
-    if (error instanceof PermissionError) {
-      ctx.send({ type: "error", error: error.message, code: "PERMISSION_DENIED" });
-    } else if (error instanceof NotFoundError) {
-      ctx.send({ type: "error", error: error.message, code: "NOT_FOUND" });
-    } else if (error instanceof Error) {
-      ctx.send({ type: "error", error: error.message });
-    } else {
-      ctx.send({ type: "error", error: "unexpected error" });
-    }
+    sendSubscribeError(ctx.send, error instanceof Error ? error : new Error("unexpected error"));
   }
 };
 
-const handleIncomingMessage = async (ctx: ConnectionContext, raw: RawData): Promise<void> => {
-  const decoded = Schema.decodeResult(Schema.fromJsonString(ClientMessageSchema))(
-    rawDataToString(raw),
-  );
+const parseClientFrame = (
+  raw: RawData,
+):
+  | { readonly ok: true; readonly msg: typeof ClientMessageSchema.Type }
+  | { readonly ok: false; readonly error: string } => {
+  let parsed: unknown = undefined;
+
+  try {
+    parsed = JSON.parse(rawDataToString(raw));
+  } catch {
+    return { ok: false, error: "invalid json" };
+  }
+
+  const decoded = Schema.decodeUnknownResult(ClientMessageSchema)(parsed);
 
   if (Result.isFailure(decoded)) {
-    ctx.send({ type: "error", error: "invalid frame" });
+    return { ok: false, error: `invalid frame: ${formatSchemaError(decoded.failure)}` };
+  }
+
+  return { ok: true, msg: decoded.success };
+};
+
+const handleIncomingMessage = async (ctx: ConnectionContext, raw: RawData): Promise<void> => {
+  const frame = parseClientFrame(raw);
+
+  if (!frame.ok) {
+    ctx.send({ type: "error", error: frame.error });
 
     return;
   }
 
-  const msg = decoded.success;
+  const { msg } = frame;
 
   if (msg.type === "ping") {
     ctx.send({ type: "pong" });
@@ -273,6 +299,7 @@ const handleConnection = (
       ws.send(JSON.stringify(frame));
     } catch {
       cleanup();
+      ws.close();
     }
   };
 
@@ -301,9 +328,6 @@ export const attachWebSocketServer = (
     const url = new URL(req.url ?? "/", "http://localhost");
 
     if (url.pathname !== path) {
-      socket.write("HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
-      socket.destroy();
-
       return;
     }
 
