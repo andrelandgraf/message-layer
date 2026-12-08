@@ -8,7 +8,7 @@
     "dev": "neon dev",
     "deploy": "neon deploy --env .env.prod",
     "migrate": "tsx --env-file-if-exists=.env.local src/migrate.ts",
-    "smoke": "tsx src/smoke.ts",
+    "smoke": "tsx --env-file-if-exists=.env.local src/smoke.ts",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

@@ -552,7 +552,7 @@ Subscriptions replay events with `streamSeq > fromSeq` from the DB first, then p
 - `src/agent-kernel/` — embeds the Pi coding agent in-process and routes every tool call through a permission gate: missing `tool:execute:<toolName>` → permission request → resolved by a human over HTTP → agent resumes. Import from `message-layer/agent-kernel`.
 - `clients/terminal/` — interactive REPL on top of the kernel.
 - `clients/nextjs/` — full web client with Better Auth, invites, attachments, and an approval inbox.
-- `examples/neon-baas/` — complete Neon BaaS deployment running `message-layer` on Lakebase Postgres, Neon Functions, Neon Object Storage, Neon Realtime, Neon Durable Streams, Neon Auth (JWKS), and Neon Function Triggers.
+- `examples/neon-baas/` — complete Neon BaaS deployment running `message-layer` on Lakebase Postgres, Neon Functions, Neon Object Storage, Neon Realtime, Neon Durable Streams, and Neon Auth (JWKS).
 
 ---
 

@@ -604,13 +604,11 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         403,
       );
 
-      // Unauthenticated request against custom authenticatePrincipal returns 401.
       expect(
         (await transport.fetch(new Request(`http://localhost/v1/stream/streams/${privCh}?offset=-1`)))
           .status,
       ).toBe(401);
 
-      // Alice (returning plain Principal without explicit expiresAt) still reads cleanly.
       const aliceClient = createNeonDurableStreamsClient({
         baseUrl: "http://localhost",
         fetch: transport.fetch,
@@ -727,7 +725,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       await new Promise<void>((resolve) => faultServer.close(() => resolve()));
     }
 
-    // migrateNeonDurableStreams failure path.
     expectTransportFailure(
       await Effect.runPromiseExit(
         migrateNeonDurableStreams(pool, { schema: "invalid schema!" }),
@@ -855,7 +852,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
     expect(pluginMaint?.sealed).toBeGreaterThanOrEqual(0);
 
-    // Without API key, both /v1/channels and /v1/stream/* return 401 even with a valid x-principal.
     expect(
       (
         await app.fetch(
@@ -866,7 +862,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       ).status,
     ).toBe(401);
 
-    // With API key + x-principal, /v1/stream/* and /v1/stream/_health succeed.
     const healthRes = await app.fetch(
       new Request("http://localhost/v1/stream/_health", {
         headers: { "x-api-key": secret },
@@ -876,7 +871,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     expect(healthRes.status).toBe(200);
     expect(await healthRes.json()).toMatchObject({ ready: true, mode: "hot-log" });
 
-    // Root /v1/stream mount exercises the basePath route behind api-key auth.
     expect(
       (
         await app.fetch(
@@ -943,7 +937,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     expect((await app2.fetch(new Request("http://localhost/v1/stream/_health"))).status).toBe(200);
     await cleanup2();
 
-    // Missing connectionString throws clearly.
     await expect(
       applyPluginsToApp(
         {
@@ -1058,7 +1051,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
     expect(unhealthyRes.status).toBe(503);
     expect(healthLogs.some((line) => line.includes("health check failed"))).toBe(true);
 
-    // Health endpoint also returns 503 when inspectHealth reports ready: false (closed transport).
     await cleanupUnmigrated();
     const closedHealthRes = await appUnmigrated.fetch(
       new Request("http://localhost/v1/stream/_health"),
@@ -1183,7 +1175,6 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       await transport.flush();
       expect(logs.some((line) => line.includes("mirror failed for"))).toBe(true);
 
-      // Post-cache unexpected append failure after schema drop.
       await bus.publish({ ...event1, streamSeq: 6 });
       await transport.flush();
       await pool.query("DROP SCHEMA ds_http_rec CASCADE");

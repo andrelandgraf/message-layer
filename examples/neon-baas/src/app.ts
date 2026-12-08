@@ -507,12 +507,30 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
     db,
     transport,
     close: async () => {
-      await transport.close();
-      notifier?.close();
-      chunkObjects?.close();
-      await httpApp.dispose();
-      await service.dispose();
-      await db.close?.();
+      const errors: unknown[] = [];
+
+      const run = async (fn: () => Promise<void> | void): Promise<void> => {
+        try {
+          await fn();
+        } catch (error) {
+          errors.push(error);
+        }
+      };
+
+      await run(() => transport.close());
+      await run(() => notifier?.close());
+      await run(() => chunkObjects?.close());
+      await run(() => httpApp.dispose());
+      await run(() => service.dispose());
+      await run(() => db.close?.());
+
+      if (errors.length === 1) {
+        throw errors[0];
+      }
+
+      if (errors.length > 1) {
+        throw new AggregateError(errors, "Failed to close Neon BaaS app resources");
+      }
     },
   };
 };

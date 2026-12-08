@@ -114,7 +114,6 @@ describe("e2e: examples/neon-baas full stack", () => {
         },
       });
 
-      // Unauthenticated requests are rejected across all /v1/* endpoints.
       expect((await app.fetch(new Request("http://neon.local/v1/channels"))).status).toBe(401);
       expect(
         (await app.fetch(new Request("http://neon.local/v1/stream/streams/ch_1"))).status,
