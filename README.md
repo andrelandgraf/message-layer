@@ -386,6 +386,14 @@ Append-only named streams with optional TTL, consumer checkpoints, and tail-read
 - Adds `POST /v1/durable-streams/:id/close` — close stream
 
 #### `durable-streams-storage`
+
+#### `neon-durable-streams`
+Transport adapter and server plugin backed by [`@neon/durable-streams`](https://www.npmjs.com/package/@neon/durable-streams) (Neon's embeddable Durable Streams protocol server on Lakebase Postgres, Neon Object Storage, and Neon Realtime). Mirrors committed `message-layer` stream `DomainEvent`s into `/v1/stream/streams/<streamId>` in per-stream order and enforces `message-layer` stream privacy (`assertCanReadStream`) on every read.
+
+- Import transport & Effect client from `message-layer/transports/neon-durable-streams`
+- Import server plugin from `message-layer/plugins/neon-durable-streams` (or register `"neon-durable-streams"` in `plugins`)
+- Mounts `GET /v1/stream/streams/<streamId>?offset=-1[&live=long-poll|sse]` and `GET /v1/stream/_health`
+
 #### `genui` — Generative UI message parts
 
 Agents post `ui` message parts containing a [json-render](https://github.com/vercel-labs/json-render) spec. The spec describes a UI tree (components + props + children); the Next.js client renders it using a curated registry of shadcn-style components.
@@ -545,6 +553,7 @@ Subscriptions replay events with `streamSeq > fromSeq` from the DB first, then p
 - `src/agent-kernel/` — embeds the Pi coding agent in-process and routes every tool call through a permission gate: missing `tool:execute:<toolName>` → permission request → resolved by a human over HTTP → agent resumes. Import from `message-layer/agent-kernel`.
 - `clients/terminal/` — interactive REPL on top of the kernel.
 - `clients/nextjs/` — full web client with Better Auth, invites, attachments, and an approval inbox.
+- `examples/neon-baas/` — complete Neon BaaS deployment running `message-layer` on Lakebase Postgres, Neon Functions, Neon Object Storage, Neon Realtime, Neon Durable Streams, Neon Auth (JWKS), and Neon Function Triggers.
 
 ---
 

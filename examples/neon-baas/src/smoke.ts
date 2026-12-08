@@ -1,0 +1,145 @@
+import { generateKeyPairSync, randomBytes, sign } from "node:crypto";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { Effect } from "effect";
+import { createNeonDurableStreamsClient } from "message-layer";
+import { Pool } from "pg";
+import { createNeonBaasApp } from "./app.js";
+
+const signEd25519Jwt = (
+  privateKey: ReturnType<typeof generateKeyPairSync>["privateKey"],
+  kid: string,
+  payload: Record<string, unknown>,
+): string => {
+  const headerB64 = Buffer.from(JSON.stringify({ alg: "EdDSA", kid, typ: "JWT" })).toString("base64url");
+  const payloadB64 = Buffer.from(JSON.stringify(payload)).toString("base64url");
+  const sigB64 = sign(null, Buffer.from(`${headerB64}.${payloadB64}`), privateKey).toString("base64url");
+
+  return `${headerB64}.${payloadB64}.${sigB64}`;
+};
+
+const main = async (): Promise<void> => {
+  const connectionString = process.env.DATABASE_URL?.trim();
+
+  if (connectionString === undefined || connectionString.length === 0) {
+    throw new Error("Set DATABASE_URL to run the Neon BaaS smoke script");
+  }
+
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const publicJwk = { ...publicKey.export({ format: "jwk" }), kid: "smoke-key-1", alg: "EdDSA" };
+  const issuer = "https://smoke.neonauth.local/neondb/auth";
+  const cronSecret = randomBytes(16).toString("hex");
+  const realtimeSecret = `nrt_live_1${randomBytes(32).toString("base64url")}`;
+  const artifactsDir = mkdtempSync(join(tmpdir(), "ml-neon-baas-smoke-"));
+  const pool = new Pool({ connectionString, max: 3 });
+
+  const app = await createNeonBaasApp({
+    pool,
+    databaseName: decodeURIComponent(new URL(connectionString).pathname.slice(1)) || "neondb",
+    durableStreamsSchema: `ds_smoke_${randomBytes(4).toString("hex")}`,
+    environmentId: "smoke-local",
+    localArtifactsDir: artifactsDir,
+    auth: {
+      jwksUrl: `${issuer}/.well-known/jwks.json`,
+      issuer,
+      fetch: async () => Response.json({ keys: [publicJwk] }),
+    },
+    realtime: {
+      url: "wss://smoke.realtime.local",
+      secret: realtimeSecret,
+    },
+    cronSecret,
+  });
+
+  try {
+    const orgId = await app.service.createOrg("Neon BaaS Smoke Org");
+    const actorId = await app.service.createActor(orgId, "human", "Smoke User");
+
+    const token = signEd25519Jwt(privateKey, "smoke-key-1", {
+      sub: actorId,
+      org_id: orgId,
+      iss: issuer,
+      exp: Math.floor(Date.now() / 1000) + 300,
+      scopes: ["org:admin", "channel:create", "channel:admin", "message:append", "stream:read"],
+    });
+
+    const authHeaders = { authorization: `Bearer ${token}` };
+
+    const healthRes = await app.fetch(new Request("http://neon.local/health"));
+    const health = await healthRes.json();
+
+    const chRes = await app.fetch(
+      new Request("http://neon.local/v1/channels", {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ name: "general", visibility: "public" }),
+      }),
+    );
+
+    const { channelId } = (await chRes.json()) as { channelId: string };
+
+    await app.fetch(
+      new Request("http://neon.local/v1/messages", {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({
+          streamType: "channel",
+          streamId: channelId,
+          idempotencyKey: "smoke-msg-1",
+          parts: [{ type: "text", payload: { text: "Hello from Neon BaaS!" } }],
+        }),
+      }),
+    );
+
+    await app.transport.flush();
+
+    const dsClient = createNeonDurableStreamsClient({
+      baseUrl: "http://neon.local",
+      fetch: app.fetch,
+      headers: authHeaders,
+    });
+
+    const replay = await Effect.runPromise(dsClient.readEvents(channelId));
+
+    const sealRes = await app.fetch(
+      new Request("http://neon.local/v1/realtime/seal", {
+        method: "POST",
+        headers: { ...authHeaders, "content-type": "application/json" },
+        body: JSON.stringify({ streamId: channelId, limit: 25 }),
+      }),
+    );
+
+    const sealed = await sealRes.json();
+
+    const maintainRes = await app.fetch(
+      new Request("http://neon.local/internal/maintain", {
+        method: "POST",
+        headers: { authorization: `Bearer ${cronSecret}` },
+      }),
+    );
+
+    const maintain = await maintainRes.json();
+
+    console.log(
+      JSON.stringify(
+        {
+          health,
+          channelId,
+          replayedEventCount: replay.events.length,
+          nextOffset: replay.nextOffset,
+          realtimeSealed: Boolean((sealed as { sealedQuery?: unknown }).sealedQuery),
+          maintain,
+        },
+        null,
+        2,
+      ),
+    );
+  } finally {
+    await app.close();
+    await pool.end();
+    rmSync(artifactsDir, { recursive: true, force: true });
+  }
+};
+
+await main();

@@ -1,4 +1,8 @@
-export { createPostgresDatabase } from "../db.js";
+export {
+  createPostgresDatabase,
+  createPostgresDatabaseFromPool,
+  type PostgresPoolDatabaseOptions,
+} from "../db.js";
 
 export type PostgresStorageDescriptor = {
   readonly adapter: "postgres";

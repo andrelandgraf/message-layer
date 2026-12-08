@@ -1,0 +1,32 @@
+{
+  "name": "message-layer-neon-baas-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Complete example running message-layer on Neon BaaS (Lakebase Postgres, Neon Functions, Neon Object Storage, Neon Realtime, Neon Durable Streams, and Neon Auth)",
+  "scripts": {
+    "dev": "neon dev",
+    "deploy": "neon deploy --env .env.local",
+    "migrate": "tsx --env-file-if-exists=.env.local src/migrate.ts",
+    "smoke": "tsx src/smoke.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@neon/config": "^1.14.18",
+    "@neon/durable-streams": "0.0.2",
+    "@neon/functions": "^0.11.0",
+    "@neon/realtime": "^0.2.3",
+    "effect": "4.2.0",
+    "message-layer": "file:../..",
+    "pg": "^8.20.0"
+  },
+  "devDependencies": {
+    "@types/node": "22.16.5",
+    "@types/pg": "^8.20.0",
+    "tsx": "4.20.3",
+    "typescript": "5.8.3"
+  },
+  "engines": {
+    "node": ">=22"
+  }
+}

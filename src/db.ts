@@ -171,8 +171,11 @@ class PostgresClient implements SqlDatabase {
 
   private readonly pool: Pool;
 
-  constructor(pool: Pool) {
+  private readonly ownsPool: boolean;
+
+  constructor(pool: Pool, ownsPool = true) {
     this.pool = pool;
+    this.ownsPool = ownsPool;
   }
 
   public async query(
@@ -214,9 +217,27 @@ class PostgresClient implements SqlDatabase {
   }
 
   public async close(): Promise<void> {
-    await this.pool.end();
+    if (this.ownsPool) {
+      await this.pool.end();
+    }
   }
 }
+
+export type PostgresPoolDatabaseOptions = {
+  readonly closePool?: boolean;
+  readonly initializeSchema?: boolean;
+};
+
+export const createPostgresDatabaseFromPool = async (
+  pool: Pool,
+  options?: PostgresPoolDatabaseOptions,
+): Promise<SqlDatabase> => {
+  if (options?.initializeSchema ?? true) {
+    await pool.query(CORE_SCHEMA_SQL);
+  }
+
+  return new PostgresClient(pool, options?.closePool ?? false);
+};
 
 export const createPgliteDatabase = async (path = "memory://"): Promise<SqlDatabase> => {
   const db = new PGlite(path);
@@ -237,9 +258,7 @@ export const createPostgresDatabase = async (connectionString: string): Promise<
     ssl: { rejectUnauthorized: false },
   });
 
-  await pool.query(CORE_SCHEMA_SQL);
-
-  return new PostgresClient(pool);
+  return createPostgresDatabaseFromPool(pool, { closePool: true, initializeSchema: true });
 };
 
 export const connect = async (
