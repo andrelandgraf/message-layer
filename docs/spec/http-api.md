@@ -142,8 +142,9 @@ List channels the principal is a member of.
 
 ### `POST /v1/threads`
 
-Create a thread anchored to a message in a channel. Requires
-`thread:create` on the channel.
+Create a thread anchored to a message in a channel. Requires read access to the
+channel and `thread:create` on the channel. Creating a `public` thread inside a
+`private` channel is rejected with `400` (`VALIDATION`).
 
 **Request**
 | Field            | Type                      | Required | Description |
@@ -251,7 +252,8 @@ See [events.md](./events.md) for event types and ordering.
 
 ### `POST /v1/cursors`
 
-Update the principal's read cursor on a stream.
+Update the principal's read cursor on a stream. Returns `403` if the principal
+cannot read the stream and `404` if the stream does not exist.
 
 **Request**
 | Field         | Type   | Required | Description |
@@ -264,7 +266,8 @@ Update the principal's read cursor on a stream.
 
 ### `GET /v1/streams/:streamId/cursor`
 
-Read the principal's cursor on a stream.
+Read the principal's cursor on a stream. Returns `403` if the principal cannot
+read the stream and `404` if the stream does not exist.
 
 **Response** `200` — `{ "cursor": { "lastSeenSeq", "lastAckSeq", "updatedAt" } | null }`
 
