@@ -108,7 +108,7 @@ export const decodeJsonString = <A, I>(
   Schema.decodeEffect(Schema.fromJsonString(schema))(rawJson).pipe(
     Effect.mapError((cause) =>
       ValidationFailedError.make({
-        message: `invalid ${label}: ${String(cause)}`,
+        message: `invalid ${label}: ${formatSchemaError(cause)}`,
         cause,
       }),
     ),
@@ -122,7 +122,7 @@ export const decodeJsonValue = <A, I>(
   Schema.decodeUnknownEffect(schema)(value).pipe(
     Effect.mapError((cause) =>
       ValidationFailedError.make({
-        message: `invalid ${label}: ${String(cause)}`,
+        message: `invalid ${label}: ${formatSchemaError(cause)}`,
         cause,
       }),
     ),

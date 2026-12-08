@@ -17,7 +17,7 @@ import type { MessageDeps } from "./messages-read.js";
 import { ExistingMessageRowSchema, insertMessageInTx } from "./messages-write.js";
 import { PermissionRequestService } from "./permission-requests.js";
 import { PrivacyService, decodeStreamType } from "./privacy.js";
-import { MessagePartSchema, StreamTypeSchema } from "./schemas.js";
+import { formatSchemaError, MessagePartSchema, StreamTypeSchema } from "./schemas.js";
 import type { MessagePart, Principal, StreamType } from "./schemas.js";
 import type {
   AppendMessageInput,
@@ -137,7 +137,7 @@ const validateAppendInput = (input: AppendMessageInput) =>
         Schema.decodeEffect(MessagePartSchema)(part).pipe(
           Effect.mapError((cause) =>
             ValidationFailedError.make({
-              message: `invalid message part: ${String(cause)}`,
+              message: `invalid message part: ${formatSchemaError(cause)}`,
               cause,
             }),
           ),

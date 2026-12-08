@@ -3,7 +3,7 @@ import { DatabaseService } from "./db.js";
 import type { DatabaseApi } from "./db.js";
 import type { DatabaseError } from "./errors.js";
 import { PermissionDeniedError, ResourceNotFoundError, ValidationFailedError } from "./errors.js";
-import { PrincipalSchema, StreamTypeSchema, VisibilitySchema } from "./schemas.js";
+import { formatSchemaError, PrincipalSchema, StreamTypeSchema, VisibilitySchema } from "./schemas.js";
 import type { Principal, StreamType, Visibility } from "./schemas.js";
 import type { StreamDescription } from "./types.js";
 
@@ -56,7 +56,10 @@ const parsePrincipal = (principal: Principal): Effect.Effect<Principal, Validati
         provider: decoded.provider,
       }),
       onFailure: (cause) =>
-        ValidationFailedError.make({ message: `invalid principal: ${String(cause)}`, cause }),
+        ValidationFailedError.make({
+          message: `invalid principal: ${formatSchemaError(cause)}`,
+          cause,
+        }),
     }),
   );
 
@@ -65,7 +68,10 @@ export const decodeStreamType = (
 ): Effect.Effect<StreamType, ValidationFailedError> =>
   Schema.decodeEffect(StreamTypeSchema)(streamType).pipe(
     Effect.mapError((cause) =>
-      ValidationFailedError.make({ message: `invalid streamType: ${String(cause)}`, cause }),
+      ValidationFailedError.make({
+        message: `invalid streamType: ${formatSchemaError(cause)}`,
+        cause,
+      }),
     ),
   );
 
@@ -74,7 +80,10 @@ export const decodeVisibility = (
 ): Effect.Effect<Visibility, ValidationFailedError> =>
   Schema.decodeEffect(VisibilitySchema)(visibility).pipe(
     Effect.mapError((cause) =>
-      ValidationFailedError.make({ message: `invalid visibility: ${String(cause)}`, cause }),
+      ValidationFailedError.make({
+        message: `invalid visibility: ${formatSchemaError(cause)}`,
+        cause,
+      }),
     ),
   );
 
