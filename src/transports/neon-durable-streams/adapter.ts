@@ -239,7 +239,6 @@ export const createNeonDurableStreamsTransport = (
     basePath,
     onFailure: (error) => {
       if (options.onError !== undefined) {
-        logger(error.message);
         options.onError(error);
 
         return;

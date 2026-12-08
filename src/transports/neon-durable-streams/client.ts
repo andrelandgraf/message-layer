@@ -24,15 +24,21 @@ export type NeonDurableStreamsClientOptions = {
 
 export type DurableStreamReadResult = {
   readonly events: readonly DomainEvent[];
-  readonly nextOffset: string | null;
+  readonly nextOffset: string;
   readonly upToDate: boolean;
 };
 
-export type DurableStreamHeadResult = {
-  readonly exists: boolean;
-  readonly nextOffset: string | null;
-  readonly contentType: string | null;
-};
+export type DurableStreamHeadResult =
+  | {
+      readonly exists: true;
+      readonly nextOffset: string;
+      readonly contentType: string | null;
+    }
+  | {
+      readonly exists: false;
+      readonly nextOffset: null;
+      readonly contentType: null;
+    };
 
 export type DurableStreamReadError =
   | InvalidDurableStreamIdError
@@ -129,6 +135,25 @@ const formatAccessDeniedMessage = (operation: string, status: number, body: stri
     : `${operation} denied (${status})`;
 };
 
+const requireNextOffset = (
+  operation: string,
+  headers: Headers,
+): Effect.Effect<string, DurableStreamTransportError> => {
+  const nextOffset = headers.get("stream-next-offset")?.trim();
+
+  if (nextOffset === undefined || nextOffset.length === 0) {
+    return Effect.fail(
+      DurableStreamTransportError.make({
+        operation,
+        status: 200,
+        message: `${operation} missing stream-next-offset header on 200 response`,
+      }),
+    );
+  }
+
+  return Effect.succeed(nextOffset);
+};
+
 const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
   runtime: ClientRuntime,
   streamId: string,
@@ -149,6 +174,7 @@ const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
   return yield* dispatchStatus<DurableStreamReadResult, DurableStreamReadError>(response.status, {
     onOk: () =>
       Effect.gen(function* () {
+        const nextOffset = yield* requireNextOffset("readEvents", response.headers);
         const decoded = decodeDomainEventFrames(response.body);
 
         if (!decoded.ok) {
@@ -162,7 +188,7 @@ const runReadEvents = Effect.fn("neon_durable_streams.read_events")(function* (
 
         return {
           events: decoded.events,
-          nextOffset: response.headers.get("stream-next-offset"),
+          nextOffset,
           upToDate: response.headers.get("stream-up-to-date") === "true",
         };
       }),
@@ -209,11 +235,13 @@ const runHead = Effect.fn("neon_durable_streams.head")(function* (
 
   return yield* dispatchStatus<DurableStreamHeadResult, DurableStreamHeadError>(response.status, {
     onOk: () =>
-      Effect.succeed({
-        exists: true,
-        nextOffset: response.headers.get("stream-next-offset"),
-        contentType: response.headers.get("content-type"),
-      }),
+      requireNextOffset("head", response.headers).pipe(
+        Effect.map((nextOffset) => ({
+          exists: true as const,
+          nextOffset,
+          contentType: response.headers.get("content-type"),
+        })),
+      ),
     onAccessDenied: () =>
       Effect.fail(
         DurableStreamAccessDeniedError.make({

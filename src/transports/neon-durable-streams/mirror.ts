@@ -1,8 +1,19 @@
-import { randomUUID } from "node:crypto";
 import type { DurableStreamsServer } from "@neon/durable-streams";
-import { Duration, Effect, Layer, ManagedRuntime, Option, Predicate, Schedule, Schema } from "effect";
+import {
+  Duration,
+  Effect,
+  Layer,
+  ManagedRuntime,
+  Option,
+  Predicate,
+  Schedule,
+  Schema,
+  Semaphore,
+} from "effect";
 import type { DomainEvent } from "../../core/types.js";
 import { toTransportErrorMessage, truncateErrorBody } from "./errors.js";
+import { createProducerRegistry } from "./producer.js";
+import type { ProducerContext, ProducerRegistry } from "./producer.js";
 import { resolveMirrorActions, toDurableStreamPath } from "./protocol.js";
 import type { MirrorAction } from "./protocol.js";
 
@@ -13,6 +24,8 @@ const DEFAULT_RETRY_BASE_DELAY_MS = 100;
 const DEFAULT_RETRY_MAX_DELAY_MS = 5000;
 const DEFAULT_RETRY_WINDOW_MS = 30_000;
 const DEFAULT_MAX_PRODUCER_CURSORS = 4096;
+const DEFAULT_MAX_PENDING_ACTIONS = 1024;
+const DEFAULT_MIRROR_CONCURRENCY = 2;
 
 class RetryableMirrorError extends Schema.TaggedError<
   RetryableMirrorError,
@@ -46,6 +59,8 @@ type MirrorDependencies = {
   readonly retryMaxDelayMs?: number;
   readonly retryWindowMs?: number;
   readonly maxProducerCursors?: number;
+  readonly maxPendingActions?: number;
+  readonly maxConcurrency?: number;
 };
 
 type MirrorRequestTarget = {
@@ -53,17 +68,6 @@ type MirrorRequestTarget = {
   readonly streamPath: string;
   readonly url: string;
   readonly orgId: string;
-};
-
-type ProducerCursor = {
-  epoch: number;
-  seq: number;
-};
-
-type ProducerContext = {
-  readonly producerId: string;
-  readonly cursor: ProducerCursor;
-  readonly advanceEpoch: () => void;
 };
 
 type MirrorResponseSummary = {
@@ -261,47 +265,6 @@ const runActionSafely = async (
   }
 };
 
-const createProducerRegistry = (maxEntries: number) => {
-  // One stable Producer-Id per mirrorer keeps Postgres producer rows bounded to one per (stream, process).
-  const producerId = `ml-mirror-${randomUUID()}`;
-  const cursors = new Map<string, ProducerCursor>();
-  let nextEpoch = 1;
-
-  return {
-    get: (queueKey: string): ProducerContext => {
-      let cursor = cursors.get(queueKey);
-
-      if (cursor === undefined) {
-        if (cursors.size >= maxEntries) {
-          for (const oldestKey of cursors.keys()) {
-            cursors.delete(oldestKey);
-            break;
-          }
-        }
-
-        cursor = { epoch: nextEpoch, seq: 0 };
-        nextEpoch += 1;
-        cursors.set(queueKey, cursor);
-      }
-
-      const activeCursor = cursor;
-
-      return {
-        producerId,
-        cursor: activeCursor,
-        advanceEpoch: () => {
-          activeCursor.epoch = nextEpoch;
-          activeCursor.seq = 0;
-          nextEpoch += 1;
-        },
-      };
-    },
-    delete: (queueKey: string): void => {
-      cursors.delete(queueKey);
-    },
-  };
-};
-
 const awaitDrain = (
   inFlightMirrors: ReadonlySet<Promise<void>>,
   streamQueues: ReadonlyMap<string, Promise<void>>,
@@ -323,7 +286,7 @@ const awaitDrain = (
 
 const buildActionEffect = (
   deps: MirrorDependencies,
-  producers: ReturnType<typeof createProducerRegistry>,
+  producers: ProducerRegistry,
   action: MirrorAction,
   event: DomainEvent,
 ): Effect.Effect<void> => {
@@ -373,8 +336,11 @@ const buildActionEffect = (
 export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer => {
   const runtime = ManagedRuntime.make(Layer.empty);
   const producers = createProducerRegistry(deps.maxProducerCursors ?? DEFAULT_MAX_PRODUCER_CURSORS);
+  const maxPendingActions = deps.maxPendingActions ?? DEFAULT_MAX_PENDING_ACTIONS;
+  const semaphore = Semaphore.makeUnsafe(deps.maxConcurrency ?? DEFAULT_MIRROR_CONCURRENCY);
   const streamQueues = new Map<string, Promise<void>>();
   const inFlightMirrors = new Set<Promise<void>>();
+  let pendingActions = 0;
   let closed = false;
   let abandoned = false;
 
@@ -383,6 +349,16 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
       return;
     }
 
+    if (pendingActions >= maxPendingActions) {
+      reportFailure(
+        deps,
+        `[neon-durable-streams] mirror queue full (${maxPendingActions} pending); dropping ${action.kind} for ${action.streamId}`,
+      );
+
+      return;
+    }
+
+    pendingActions += 1;
     const queueKey = `${event.orgId}:${action.streamId}`;
     const previous = streamQueues.get(queueKey) ?? Promise.resolve();
 
@@ -392,11 +368,15 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
           return;
         }
 
-        await runtime.runPromise(buildActionEffect(deps, producers, action, event));
+        await runtime.runPromise(
+          semaphore.withPermits(1)(buildActionEffect(deps, producers, action, event)),
+        );
       }),
     );
 
     const tracked = next.finally(() => {
+      pendingActions -= 1;
+
       if (streamQueues.get(queueKey) === tracked) {
         streamQueues.delete(queueKey);
       }

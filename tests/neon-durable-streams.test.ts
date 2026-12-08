@@ -801,7 +801,16 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       if (req.url?.includes("bad-json")) {
         res.statusCode = 200;
         res.setHeader("content-type", "application/json");
+        res.setHeader("stream-next-offset", "0_0");
         res.end("not-json");
+
+        return;
+      }
+
+      if (req.url?.includes("missing-offset")) {
+        res.statusCode = 200;
+        res.setHeader("content-type", "application/json");
+        res.end("[]");
 
         return;
       }
@@ -906,6 +915,20 @@ describe("neon-durable-streams transport adapter and plugin", () => {
       );
 
       expect(badJsonErr.cause).toBeDefined();
+
+      const missingReadOffset = expectTransportFailure(
+        await Effect.runPromiseExit(faultClient.readEvents("missing-offset")),
+        200,
+      );
+
+      expect(missingReadOffset.message).toContain("missing stream-next-offset");
+
+      const missingHeadOffset = expectTransportFailure(
+        await Effect.runPromiseExit(faultClient.head("missing-offset")),
+        200,
+      );
+
+      expect(missingHeadOffset.message).toContain("missing stream-next-offset");
       expectTransportFailure(
         await Effect.runPromiseExit(faultClient.readEvents("aborted-body")),
         500,
@@ -1666,7 +1689,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         expect(skippedAfterTimeoutHits).toBe(0);
         expect(await mirrorer.flush(500)).toBe(true);
 
-        // Verify deadline flush + dispose interrupts an action that is actively mid-retry on 503.
+        // Verify bounded backlog under persistent 503 burst + deadline flush/dispose interrupting mid-retry.
         const retryingMirrorer = createStreamMirrorer({
           server: forwardServer,
           internalRequests: new WeakMap(),
@@ -1677,22 +1700,33 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           retryBaseDelayMs: 25,
           retryMaxDelayMs: 50,
           retryWindowMs: 10_000,
+          maxPendingActions: 2,
+          maxConcurrency: 1,
         });
 
-        const retryingWork = retryingMirrorer.enqueueMirror({
-          type: "message.appended",
-          payload: { n: 100 },
-          orgId,
-          streamId: "always-503",
-          streamSeq: 100,
-          createdAt: "2026-12-07T00:00:00.000Z",
-        });
+        const burstWork = [100, 101, 102, 103, 104].map((seq) =>
+          retryingMirrorer.enqueueMirror({
+            type: "message.appended",
+            payload: { n: seq },
+            orgId,
+            streamId: `always-503-${seq}`,
+            streamSeq: seq,
+            createdAt: "2026-12-07T00:00:00.000Z",
+          }),
+        );
 
         const retryDrained = await retryingMirrorer.flush(35);
 
         expect(retryDrained).toBe(false);
+
+        const queueFullDrops = permanentReports.filter((err) =>
+          err.message.includes("mirror queue full (2 pending)"),
+        );
+
+        expect(queueFullDrops).toHaveLength(3);
+
         await retryingMirrorer.dispose();
-        await retryingWork;
+        await Promise.all(burstWork);
         const hitsAtDispose = always503Hits;
 
         expect(hitsAtDispose).toBeGreaterThanOrEqual(1);
