@@ -23,6 +23,9 @@ importers:
       effect:
         specifier: 4.2.0
         version: 4.2.0
+      jose:
+        specifier: ^6.2.19
+        version: 6.2.19
       message-layer:
         specifier: file:../..
         version: file:../..(redis@6.4.0)
@@ -423,6 +426,9 @@ packages:
   jiti@2.7.0:
     resolution: {integrity: sha512-AC/7JofJvZGrrneWNaEnJeOLUx+JlGt7tNa0wZiRPT4MY1wmfKjt2+6O2p2uz2+skll8OZZmJMNqeke7kKbNgQ==}
     hasBin: true
+
+  jose@6.2.19:
+    resolution: {integrity: sha512-NnThKzdK4dJTUQOBoMB0bF3Xmw4EtbFTo4xzeLaoBwcuOdBVDQcKB3/86DUTWjVMXkZOdaqZVo2OU6DllhS+9Q==}
 
   message-layer@file:../..:
     resolution: {directory: ../.., type: directory}
@@ -970,6 +976,8 @@ snapshots:
   ipaddr.js@2.5.0: {}
 
   jiti@2.7.0: {}
+
+  jose@6.2.19: {}
 
   message-layer@file:../..(redis@6.4.0):
     dependencies:

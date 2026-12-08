@@ -6,10 +6,8 @@ import type {
   MaintenanceOptions,
   MaintenanceResult,
   Principal as DurableStreamPrincipal,
-  ServerEvent,
   ServerOptions,
   StorageOptions,
-  SubscriptionOptions,
 } from "@neon/durable-streams";
 import { migrate } from "@neon/durable-streams/migrations";
 import { Effect } from "effect";
@@ -17,19 +15,26 @@ import type { Pool } from "pg";
 import { NotFoundError, PermissionError } from "../../core/errors.js";
 import type { MessageLayer } from "../../core/facade.js";
 import type { Principal } from "../../core/schemas.js";
-import type { DomainEvent } from "../../core/types.js";
 import type { EventBus } from "../../event-bus.js";
 import { parsePrincipalHeader } from "../../http/helpers.js";
 import { DurableStreamTransportError, toTransportErrorMessage } from "./errors.js";
 import { INTERNAL_MIRROR_SUBJECT, createStreamMirrorer } from "./mirror.js";
 import { normalizeBasePath, parseDurableStreamPath } from "./protocol.js";
 
+const DEFAULT_MAX_LIVE_SESSION_MS = 30_000;
+
 export type NeonDurableStreamsMigrationOptions = {
   readonly schema?: string;
   readonly storageIdentity?: string;
   readonly environmentId?: string;
-  readonly maxLiveReaders?: number;
 };
+
+export type AuthenticatedStreamPrincipal = {
+  readonly principal: Principal;
+  readonly expiresAt?: number;
+};
+
+export type AuthenticatePrincipalResult = Principal | AuthenticatedStreamPrincipal | null;
 
 export type NeonDurableStreamsTransportOptions = {
   readonly pool: Pool;
@@ -42,14 +47,11 @@ export type NeonDurableStreamsTransportOptions = {
   readonly allowedOrigins?: readonly string[];
   readonly storage?: StorageOptions;
   readonly live?: LiveOptions;
-  readonly subscriptions?: SubscriptionOptions;
-  readonly allowExternalWrites?: boolean;
-  readonly mirrorEvents?: boolean;
+  readonly maxLiveSessionMs?: number;
   readonly authenticatePrincipal?: (
     request: Request,
-  ) => Principal | null | Promise<Principal | null>;
+  ) => AuthenticatePrincipalResult | Promise<AuthenticatePrincipalResult>;
   readonly logger?: (message: string) => void;
-  readonly onEvent?: (event: ServerEvent) => void;
   readonly onError?: ServerOptions["onError"];
 };
 
@@ -62,7 +64,6 @@ export type NeonDurableStreamsHealth = {
 export type NeonDurableStreamsTransport = {
   readonly basePath: string;
   readonly fetch: (request: Request) => Promise<Response>;
-  readonly mirrorEvent: (event: DomainEvent) => Promise<void>;
   readonly flush: () => Promise<void>;
   readonly maintain: (options?: MaintenanceOptions) => Promise<MaintenanceResult>;
   readonly inspectHealth: () => Promise<NeonDurableStreamsHealth>;
@@ -72,19 +73,43 @@ export type NeonDurableStreamsTransport = {
 const isWriteOperation = (operation: AuthorizationContext["operation"]): boolean =>
   operation === "create" || operation === "append" || operation === "delete";
 
+const normalizeAuthResult = (
+  result: AuthenticatePrincipalResult,
+): AuthenticatedStreamPrincipal | null => {
+  if (result === null) {
+    return null;
+  }
+
+  return "principal" in result ? result : { principal: result };
+};
+
+const computeSessionExpiry = (maxLiveSessionMs: number, tokenExpiresAt?: number): number => {
+  const cappedWindow = Date.now() + maxLiveSessionMs;
+
+  if (tokenExpiresAt === undefined) {
+    return cappedWindow;
+  }
+
+  return Math.min(cappedWindow, tokenExpiresAt);
+};
+
 const createAuthHooks = (
   options: NeonDurableStreamsTransportOptions,
   internalRequests: WeakMap<Request, string>,
+  maxLiveSessionMs: number,
 ) => {
-  const allowExternalWrites = options.allowExternalWrites ?? false;
   const resolvedPrincipals = new WeakMap<Request, Principal>();
 
-  const resolveExternalPrincipal = async (request: Request): Promise<Principal | null> => {
+  const resolveExternalPrincipal = async (
+    request: Request,
+  ): Promise<AuthenticatedStreamPrincipal | null> => {
     if (options.authenticatePrincipal !== undefined) {
-      return options.authenticatePrincipal(request);
+      return normalizeAuthResult(await options.authenticatePrincipal(request));
     }
 
-    return parsePrincipalHeader(request.headers.get("x-principal") ?? undefined);
+    const parsed = parsePrincipalHeader(request.headers.get("x-principal") ?? undefined);
+
+    return parsed === null ? null : { principal: parsed };
   };
 
   return {
@@ -98,17 +123,18 @@ const createAuthHooks = (
         };
       }
 
-      const principal = await resolveExternalPrincipal(request);
+      const authResult = await resolveExternalPrincipal(request);
 
-      if (principal === null) {
+      if (authResult === null) {
         return null;
       }
 
-      resolvedPrincipals.set(request, principal);
+      resolvedPrincipals.set(request, authResult.principal);
 
       return {
-        tenantId: principal.orgId,
-        subject: principal.actorId,
+        tenantId: authResult.principal.orgId,
+        subject: authResult.principal.actorId,
+        expiresAt: computeSessionExpiry(maxLiveSessionMs, authResult.expiresAt),
       };
     },
     authorize: async (context: AuthorizationContext): Promise<boolean> => {
@@ -127,7 +153,7 @@ const createAuthHooks = (
         );
       }
 
-      if (isWriteOperation(context.operation) && !allowExternalWrites) {
+      if (isWriteOperation(context.operation)) {
         return false;
       }
 
@@ -164,6 +190,12 @@ export const createNeonDurableStreamsTransport = (
   options: NeonDurableStreamsTransportOptions,
 ): NeonDurableStreamsTransport => {
   const basePath = normalizeBasePath(options.basePath);
+  const rawMaxLiveMs = options.maxLiveSessionMs ?? DEFAULT_MAX_LIVE_SESSION_MS;
+
+  if (!Number.isFinite(rawMaxLiveMs) || rawMaxLiveMs < 1) {
+    throw new Error("neon-durable-streams maxLiveSessionMs must be a positive finite number");
+  }
+
   const internalRequests = new WeakMap<Request, string>();
 
   const defaultOnError: ServerOptions["onError"] = (error) => {
@@ -181,10 +213,8 @@ export const createNeonDurableStreamsTransport = (
     allowedOrigins: options.allowedOrigins,
     storage: options.storage,
     live: options.live,
-    subscriptions: options.subscriptions,
-    onEvent: options.onEvent,
     onError: options.onError ?? defaultOnError,
-    auth: createAuthHooks(options, internalRequests),
+    auth: createAuthHooks(options, internalRequests, rawMaxLiveMs),
   });
 
   const mirrorer = createStreamMirrorer({
@@ -195,14 +225,13 @@ export const createNeonDurableStreamsTransport = (
   });
 
   const unsubscribe =
-    options.bus !== undefined && (options.mirrorEvents ?? true)
-      ? options.bus.subscribe(async (event) => mirrorer.enqueueMirror(event))
-      : null;
+    options.bus === undefined
+      ? null
+      : options.bus.subscribe(async (event) => mirrorer.enqueueMirror(event));
 
   return {
     basePath,
     fetch: async (request: Request) => server.fetch(request),
-    mirrorEvent: mirrorer.enqueueMirror,
     flush: mirrorer.flush,
     maintain: async (maintainOptions?: MaintenanceOptions) => server.maintain(maintainOptions),
     inspectHealth: async () => server.inspectHealth(),

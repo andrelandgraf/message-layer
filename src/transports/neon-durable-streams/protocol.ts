@@ -70,9 +70,6 @@ export const parseDurableStreamPath = (path: string): { readonly streamId: strin
   return { streamId };
 };
 
-export const matchesBasePath = (pathname: string, basePath: string): boolean =>
-  pathname === basePath || pathname.startsWith(`${basePath}/`);
-
 export type MirrorAction =
   | { readonly kind: "append"; readonly streamId: string }
   | { readonly kind: "delete"; readonly streamId: string };

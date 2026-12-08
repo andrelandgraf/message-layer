@@ -83,8 +83,7 @@ const NeonDurableStreamsOptionsSchema = Schema.Struct({
   basePath: Schema.optional(Schema.String),
   publicBaseUrl: Schema.optional(Schema.String),
   allowedOrigins: Schema.Array(Schema.String).pipe(Schema.optional),
-  allowExternalWrites: Schema.optional(Schema.Boolean),
-  mirrorEvents: Schema.optional(Schema.Boolean),
+  maxLiveSessionMs: Schema.optional(Schema.Finite),
   autoMigrate: Schema.optional(Schema.Boolean),
 });
 

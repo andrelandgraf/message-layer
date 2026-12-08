@@ -7,17 +7,6 @@ import {
   toDurableStreamPath,
 } from "./protocol.js";
 
-export type DurableStreamProducer = {
-  readonly id: string;
-  readonly epoch: number;
-  readonly seq: number;
-};
-
-export type DurableStreamAppendResult = {
-  readonly nextOffset: string | null;
-  readonly deduplicated: boolean;
-};
-
 export type DurableStreamReadResult = {
   readonly events: readonly DomainEvent[];
   readonly nextOffset: string | null;
@@ -38,12 +27,6 @@ export type NeonDurableStreamsClientOptions = {
 };
 
 export type NeonDurableStreamsClient = {
-  readonly createStream: (streamId: string) => Effect.Effect<void, DurableStreamTransportError>;
-  readonly appendEvent: (
-    streamId: string,
-    event: DomainEvent,
-    producer?: DurableStreamProducer,
-  ) => Effect.Effect<DurableStreamAppendResult, DurableStreamTransportError>;
   readonly readEvents: (
     streamId: string,
     options?: { readonly offset?: string },
@@ -51,7 +34,6 @@ export type NeonDurableStreamsClient = {
   readonly head: (
     streamId: string,
   ) => Effect.Effect<DurableStreamHeadResult, DurableStreamTransportError>;
-  readonly deleteStream: (streamId: string) => Effect.Effect<boolean, DurableStreamTransportError>;
 };
 
 type ClientRuntime = {
@@ -62,10 +44,8 @@ type ClientRuntime = {
 
 const stripTrailingSlash = (url: string): string => (url.endsWith("/") ? url.slice(0, -1) : url);
 
-const buildHeaders = (
-  baseHeaders: Readonly<Record<string, string>> | undefined,
-  extra?: Readonly<Record<string, string>>,
-): Headers => new Headers({ ...baseHeaders, ...extra });
+const buildHeaders = (baseHeaders: Readonly<Record<string, string>> | undefined): Headers =>
+  new Headers(baseHeaders);
 
 const sendRequest = (
   fetchFn: (request: Request) => Promise<Response>,
@@ -95,68 +75,6 @@ const readResponseText = (
         status: response.status,
         cause,
       }),
-  });
-
-const buildCreateStream = (runtime: ClientRuntime) =>
-  Effect.fn("NeonDurableStreamsClient.createStream")(function* (streamId: string) {
-    const request = new Request(runtime.streamUrl(streamId), {
-      method: "PUT",
-      headers: buildHeaders(runtime.baseHeaders, { "content-type": "application/json" }),
-    });
-
-    const response = yield* sendRequest(runtime.fetchFn, "createStream", request);
-
-    if (response.status !== 200 && response.status !== 201) {
-      const body = yield* readResponseText("createStream", response);
-
-      return yield* DurableStreamTransportError.make({
-        operation: "createStream",
-        status: response.status,
-        message: `createStream failed (${response.status}): ${body}`,
-      });
-    }
-  });
-
-const buildAppendHeaders = (
-  producer?: DurableStreamProducer,
-): Readonly<Record<string, string>> =>
-  producer === undefined
-    ? { "content-type": "application/json" }
-    : {
-        "content-type": "application/json",
-        "producer-id": producer.id,
-        "producer-epoch": String(producer.epoch),
-        "producer-seq": String(producer.seq),
-      };
-
-const buildAppendEvent = (runtime: ClientRuntime) =>
-  Effect.fn("NeonDurableStreamsClient.appendEvent")(function* (
-    streamId: string,
-    event: DomainEvent,
-    producer?: DurableStreamProducer,
-  ) {
-    const request = new Request(runtime.streamUrl(streamId), {
-      method: "POST",
-      headers: buildHeaders(runtime.baseHeaders, buildAppendHeaders(producer)),
-      body: JSON.stringify(event),
-    });
-
-    const response = yield* sendRequest(runtime.fetchFn, "appendEvent", request);
-
-    if (response.status !== 200 && response.status !== 204) {
-      const body = yield* readResponseText("appendEvent", response);
-
-      return yield* DurableStreamTransportError.make({
-        operation: "appendEvent",
-        status: response.status,
-        message: `appendEvent failed (${response.status}): ${body}`,
-      });
-    }
-
-    return {
-      nextOffset: response.headers.get("stream-next-offset"),
-      deduplicated: producer !== undefined && response.status === 204,
-    };
   });
 
 const buildReadEvents = (runtime: ClientRuntime) =>
@@ -232,32 +150,6 @@ const buildHead = (runtime: ClientRuntime) =>
     };
   });
 
-const buildDeleteStream = (runtime: ClientRuntime) =>
-  Effect.fn("NeonDurableStreamsClient.deleteStream")(function* (streamId: string) {
-    const request = new Request(runtime.streamUrl(streamId), {
-      method: "DELETE",
-      headers: buildHeaders(runtime.baseHeaders),
-    });
-
-    const response = yield* sendRequest(runtime.fetchFn, "deleteStream", request);
-
-    if (response.status === 404) {
-      return false;
-    }
-
-    if (response.status !== 204) {
-      const body = yield* readResponseText("deleteStream", response);
-
-      return yield* DurableStreamTransportError.make({
-        operation: "deleteStream",
-        status: response.status,
-        message: `deleteStream failed (${response.status}): ${body}`,
-      });
-    }
-
-    return true;
-  });
-
 export const createNeonDurableStreamsClient = (
   options: NeonDurableStreamsClientOptions,
 ): NeonDurableStreamsClient => {
@@ -282,10 +174,7 @@ export const createNeonDurableStreamsClient = (
   };
 
   return {
-    createStream: buildCreateStream(runtime),
-    appendEvent: buildAppendEvent(runtime),
     readEvents: buildReadEvents(runtime),
     head: buildHead(runtime),
-    deleteStream: buildDeleteStream(runtime),
   };
 };

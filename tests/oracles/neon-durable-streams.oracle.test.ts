@@ -1,4 +1,4 @@
-import { Effect, Exit } from "effect";
+import { Cause, Effect, Exit } from "effect";
 import fc from "fast-check";
 import { Pool } from "pg";
 import { describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import { InProcessEventBus } from "../../src/event-bus.js";
 import { MessageLayer } from "../../src/service.js";
 import { createPostgresDatabaseFromPool } from "../../src/storage/postgres.js";
 import {
+  DurableStreamTransportError,
   createNeonDurableStreamsClient,
   createNeonDurableStreamsTransport,
   migrateNeonDurableStreams,
@@ -168,6 +169,16 @@ describe("Oracle: neon-durable-streams ordering, resumability, and privacy invar
 
                   if (!canRead) {
                     expect(Exit.isFailure(exit)).toBe(true);
+
+                    if (Exit.isFailure(exit)) {
+                      const err = Cause.squash(exit.cause);
+
+                      expect(err).toBeInstanceOf(DurableStreamTransportError);
+
+                      if (err instanceof DurableStreamTransportError) {
+                        expect(err.status).toBe(403);
+                      }
+                    }
                   } else {
                     expect(Exit.isSuccess(exit)).toBe(true);
 

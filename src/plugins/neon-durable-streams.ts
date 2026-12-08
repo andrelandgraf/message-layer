@@ -1,15 +1,16 @@
-import type { LiveOptions, StorageOptions, SubscriptionOptions } from "@neon/durable-streams";
-import { migrate } from "@neon/durable-streams/migrations";
+import type { LiveOptions, StorageOptions } from "@neon/durable-streams";
 import { Pool } from "pg";
-import type { Principal } from "../core/schemas.js";
-import type { FetchWrapper, PluginRuntimeContext, ServerPlugin } from "../plugins.js";
+import type { PluginRuntimeContext, ServerPlugin } from "../plugins.js";
 import {
   createNeonDurableStreamsTransport,
-  matchesBasePath,
-  normalizeBasePath,
-  toTransportErrorMessage,
+  migrateNeonDurableStreams,
 } from "../transports/neon-durable-streams.js";
-import type { NeonDurableStreamsTransport } from "../transports/neon-durable-streams.js";
+import type {
+  AuthenticatePrincipalResult,
+  NeonDurableStreamsTransport,
+} from "../transports/neon-durable-streams.js";
+import { toTransportErrorMessage } from "../transports/neon-durable-streams/errors.js";
+import { normalizeBasePath } from "../transports/neon-durable-streams/protocol.js";
 
 export type NeonDurableStreamsPluginOptions = {
   readonly pool?: Pool;
@@ -21,13 +22,11 @@ export type NeonDurableStreamsPluginOptions = {
   readonly allowedOrigins?: readonly string[];
   readonly storage?: StorageOptions;
   readonly live?: LiveOptions;
-  readonly subscriptions?: SubscriptionOptions;
-  readonly allowExternalWrites?: boolean;
-  readonly mirrorEvents?: boolean;
+  readonly maxLiveSessionMs?: number;
   readonly autoMigrate?: boolean;
   readonly authenticatePrincipal?: (
     request: Request,
-  ) => Principal | null | Promise<Principal | null>;
+  ) => AuthenticatePrincipalResult | Promise<AuthenticatePrincipalResult>;
 };
 
 type ResolvedPluginPool = {
@@ -62,36 +61,6 @@ const resolvePluginPool = (
   return { pool: managedPool, managedPool };
 };
 
-const buildMountWrapper = (
-  basePath: string,
-  activeTransport: NeonDurableStreamsTransport,
-  logger: (message: string) => void,
-): FetchWrapper => {
-  const healthPath = `${basePath}/_health`;
-
-  return (next) => async (request: Request, ...args: unknown[]) => {
-    const { pathname } = new URL(request.url);
-
-    if (pathname === healthPath && request.method === "GET") {
-      try {
-        const health = await activeTransport.inspectHealth();
-
-        return Response.json(health, { status: 200 });
-      } catch (error) {
-        logger(`[neon-durable-streams] health check failed: ${toTransportErrorMessage(error)}`);
-
-        return Response.json({ ready: false }, { status: 503 });
-      }
-    }
-
-    if (matchesBasePath(pathname, basePath)) {
-      return activeTransport.fetch(request);
-    }
-
-    return next(request, ...args);
-  };
-};
-
 const buildTransportOptions = (
   pool: Pool,
   basePath: string,
@@ -108,9 +77,7 @@ const buildTransportOptions = (
   allowedOrigins: options?.allowedOrigins,
   storage: options?.storage,
   live: options?.live,
-  subscriptions: options?.subscriptions,
-  allowExternalWrites: options?.allowExternalWrites,
-  mirrorEvents: options?.mirrorEvents,
+  maxLiveSessionMs: options?.maxLiveSessionMs,
   authenticatePrincipal: options?.authenticatePrincipal,
   logger: ctx.logger,
 });
@@ -131,11 +98,13 @@ export const neonDurableStreamsPlugin = (
 
       try {
         if (autoMigrate) {
-          await migrate(pool, {
-            schema: options?.schema,
-            environmentId: options?.environmentId,
-            storageIdentity: options?.storage?.objects.identity,
-          });
+          await ctx.service.runtime.runPromise(
+            migrateNeonDurableStreams(pool, {
+              schema: options?.schema,
+              environmentId: options?.environmentId,
+              storageIdentity: options?.storage?.objects.identity,
+            }),
+          );
         }
 
         const activeTransport = createNeonDurableStreamsTransport(
@@ -144,7 +113,6 @@ export const neonDurableStreamsPlugin = (
 
         managedPool = ownedPool;
         transport = activeTransport;
-        ctx.wrapFetch(buildMountWrapper(basePath, activeTransport, ctx.logger));
       } catch (error) {
         if (ownedPool !== null) {
           await ownedPool.end();
@@ -152,6 +120,33 @@ export const neonDurableStreamsPlugin = (
 
         throw error;
       }
+    },
+    registerRoutes: (ctx) => {
+      const activeTransport = transport;
+
+      if (activeTransport === null) {
+        return;
+      }
+
+      ctx.app.get(`${basePath}/_health`, async () => {
+        try {
+          const health = await activeTransport.inspectHealth();
+
+          return Response.json(health, { status: health.ready ? 200 : 503 });
+        } catch (error) {
+          ctx.logger(
+            `[neon-durable-streams] health check failed: ${toTransportErrorMessage(error)}`,
+          );
+
+          return Response.json({ ready: false }, { status: 503 });
+        }
+      });
+
+      const forward = async (c: { readonly req: { readonly raw: Request } }) =>
+        activeTransport.fetch(c.req.raw);
+
+      ctx.app.all(basePath, forward);
+      ctx.app.all(`${basePath}/*`, forward);
     },
     dispose: async () => {
       const currentTransport = transport;

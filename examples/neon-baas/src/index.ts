@@ -13,6 +13,18 @@ const requireEnv = (name: string): string => {
   return value;
 };
 
+const resolveAuthIssuer = (): string | undefined => {
+  const explicit = process.env.NEON_AUTH_ISSUER?.trim();
+
+  if (explicit !== undefined && explicit.length > 0) {
+    return explicit;
+  }
+
+  const baseUrl = process.env.NEON_AUTH_BASE_URL?.trim();
+
+  return baseUrl !== undefined && baseUrl.length > 0 ? new URL(baseUrl).origin : undefined;
+};
+
 const databaseUrl = requireEnv("DATABASE_URL");
 const databaseName = decodeURIComponent(new URL(databaseUrl).pathname.slice(1)) || "neondb";
 
@@ -43,13 +55,12 @@ const getApp = async (): Promise<NeonBaasApp> => {
         jwksUrl !== undefined && jwksUrl.length > 0
           ? {
               jwksUrl,
-              issuer: process.env.NEON_AUTH_BASE_URL?.trim() || undefined,
+              issuer: resolveAuthIssuer(),
               audience: process.env.NEON_AUTH_AUDIENCE?.trim() || undefined,
               defaultOrgId: process.env.MESSAGE_LAYER_ORG_ID?.trim() || undefined,
             }
           : undefined,
       allowHeaderPrincipalFallback: process.env.ALLOW_HEADER_PRINCIPAL_FALLBACK === "true",
-      allowNeonTriggerDelivery: process.env.ALLOW_NEON_TRIGGER_DELIVERY === "true",
       objectStorage:
         s3Endpoint !== undefined && s3Endpoint.length > 0
           ? {

@@ -42,7 +42,8 @@ const main = async (): Promise<void> => {
 
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const publicJwk = { ...publicKey.export({ format: "jwk" }), kid: "smoke-key-1", alg: "EdDSA" };
-  const issuer = "https://smoke.neonauth.local/neondb/auth";
+  const baseUrl = "https://smoke.neonauth.local/neondb/auth";
+  const issuer = new URL(baseUrl).origin;
   const cronSecret = randomBytes(16).toString("hex");
   const realtimeSecret = `nrt_live_1${randomBytes(32).toString("base64url")}`;
   const artifactsDir = mkdtempSync(join(tmpdir(), "ml-neon-baas-smoke-"));
@@ -55,7 +56,7 @@ const main = async (): Promise<void> => {
     environmentId: "smoke-local",
     localArtifactsDir: artifactsDir,
     auth: {
-      jwksUrl: `${issuer}/.well-known/jwks.json`,
+      jwksUrl: `${baseUrl}/.well-known/jwks.json`,
       issuer,
       fetch: async () => Response.json({ keys: [publicJwk] }),
     },

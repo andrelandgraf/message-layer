@@ -6,7 +6,7 @@
   "description": "Complete example running message-layer on Neon BaaS (Lakebase Postgres, Neon Functions, Neon Object Storage, Neon Realtime, Neon Durable Streams, and Neon Auth)",
   "scripts": {
     "dev": "neon dev",
-    "deploy": "neon deploy --env .env.local",
+    "deploy": "neon deploy --env .env.prod",
     "migrate": "tsx --env-file-if-exists=.env.local src/migrate.ts",
     "smoke": "tsx src/smoke.ts",
     "typecheck": "tsc --noEmit"
@@ -17,6 +17,7 @@
     "@neon/functions": "^0.11.0",
     "@neon/realtime": "^0.2.3",
     "effect": "4.2.0",
+    "jose": "^6.2.19",
     "message-layer": "file:../..",
     "pg": "^8.20.0"
   },

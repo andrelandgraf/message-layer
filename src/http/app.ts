@@ -7,7 +7,7 @@ import type { JsonValue } from "../core/schemas.js";
 import { mapHttpRouteError } from "./helpers.js";
 import type { HttpRouteError, JsonResponseBody } from "./helpers.js";
 
-export type HttpMethod = "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+export type HttpMethod = "*" | "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 
 export type HttpRouteRequest = {
   readonly header: (name: string) => string | undefined;
@@ -139,6 +139,10 @@ export class MessageLayerHttpApp {
 
   public delete(path: string, handler: WebRouteHandler): this {
     return this.addEffectRoute("DELETE", path, wrapWebHandler(handler));
+  }
+
+  public all(path: string, handler: WebRouteHandler): this {
+    return this.addEffectRoute("*", path, wrapWebHandler(handler));
   }
 
   public async request(input: string | URL | Request, init?: RequestInit): Promise<Response> {

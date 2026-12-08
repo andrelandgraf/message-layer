@@ -30,7 +30,7 @@ const signJwt = (
 };
 
 describe("e2e: examples/neon-baas full stack", () => {
-  it("runs message-layer on Neon BaaS primitives with real Neon Auth identity provisioning, JWKS rotation, Durable Streams, Realtime Seal, and Maintenance", async () => {
+  it("runs message-layer on Neon BaaS primitives with jose JWKS auth, idempotent identity provisioning, Durable Streams, Realtime Seal, and Maintenance", async () => {
     const pgServer = await startLocalPostgresServer();
     // PGlite is single-session; max: 1 serializes concurrent pg.Pool transactions cleanly.
     const pool = new Pool({ connectionString: pgServer.connectionString, max: 1 });
@@ -40,11 +40,13 @@ describe("e2e: examples/neon-baas full stack", () => {
     const rsaPair = generateKeyPairSync("rsa", { modulusLength: 2048 });
     const ecPair = generateKeyPairSync("ec", { namedCurve: "P-256" });
 
-    const edJwk = { ...edPair.publicKey.export({ format: "jwk" }), kid: "k-ed-1", alg: "EdDSA" };
-    const rsaJwk = { ...rsaPair.publicKey.export({ format: "jwk" }), kid: "k-rsa-1", alg: "RS256" };
-    const ecJwk = { ...ecPair.publicKey.export({ format: "jwk" }), kid: "k-ec-1", alg: "ES256" };
+    const edJwk = { ...edPair.publicKey.export({ format: "jwk" }), kid: "k-ed-1", alg: "EdDSA", use: "sig" };
+    const rsaJwk = { ...rsaPair.publicKey.export({ format: "jwk" }), kid: "k-rsa-1", alg: "RS256", use: "sig" };
+    const ecJwk = { ...ecPair.publicKey.export({ format: "jwk" }), kid: "k-ec-1", alg: "ES256", use: "sig" };
 
-    const issuer = "https://ep-demo.neonauth.us-east-2.aws.neon.tech/neondb/auth";
+    // Managed Neon Auth sets `iss` to the origin of NEON_AUTH_BASE_URL.
+    const authBaseUrl = "https://ep-demo.neonauth.us-east-2.aws.neon.tech/neondb/auth";
+    const issuer = new URL(authBaseUrl).origin;
     const audience = "message-layer-api";
     const cronSecret = randomBytes(16).toString("hex");
     const realtimeSecret = `nrt_live_1${randomBytes(32).toString("base64url")}`;
@@ -52,7 +54,7 @@ describe("e2e: examples/neon-baas full stack", () => {
     let jwksMode: "initial" | "rotated" | "error" = "initial";
     let jwksFetchCount = 0;
 
-    // Pre-create org so defaultOrgId mirrors a deployed Neon Function's MESSAGE_LAYER_ORG_ID.
+    // Pre-create org + an existing agent actor so we verify `sub` cannot hijack an existing actor ID.
     const bootstrapApp = await createNeonBaasApp({
       pool,
       databaseName: "neondb",
@@ -63,6 +65,7 @@ describe("e2e: examples/neon-baas full stack", () => {
     });
 
     const defaultOrgId = await bootstrapApp.service.createOrg("Neon BaaS Org");
+    const agentActorId = await bootstrapApp.service.createActor(defaultOrgId, "agent", "Bot");
 
     await bootstrapApp.close();
 
@@ -73,7 +76,7 @@ describe("e2e: examples/neon-baas full stack", () => {
       environmentId: "br-e2e-1",
       localArtifactsDir: artifactsDir,
       auth: {
-        jwksUrl: `${issuer}/.well-known/jwks.json`,
+        jwksUrl: `${authBaseUrl}/.well-known/jwks.json`,
         issuer,
         audience,
         defaultOrgId,
@@ -128,8 +131,7 @@ describe("e2e: examples/neon-baas full stack", () => {
         ).status,
       ).toBe(401);
 
-      // Fresh Neon Auth user (only `sub`, no `org_id`, no pre-created message-layer actor, no custom scopes)
-      // is auto-provisioned into defaultOrgId with least-privilege default scopes.
+      // Fresh Neon Auth user (only `sub`, no `org_id`, no pre-created actor) auto-provisions once even under concurrency.
       const freshAliceToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
         sub: "neon_user_alice_001",
         name: "Alice from Neon Auth",
@@ -137,6 +139,55 @@ describe("e2e: examples/neon-baas full stack", () => {
         aud: audience,
         exp: Math.floor(Date.now() / 1000) + 300,
       });
+
+      const concurrentLogins = await Promise.all([
+        app.fetch(
+          new Request("http://neon.local/v1/channels", {
+            headers: { authorization: `Bearer ${freshAliceToken}` },
+          }),
+        ),
+        app.fetch(
+          new Request("http://neon.local/v1/channels", {
+            headers: { authorization: `Bearer ${freshAliceToken}` },
+          }),
+        ),
+      ]);
+
+      expect(concurrentLogins.every((res) => res.status === 200)).toBe(true);
+
+      const aliceActors = await app.db.query(
+        "SELECT id FROM actors WHERE org_id = ? AND display_name = ?",
+        [defaultOrgId, "Alice from Neon Auth"],
+      );
+
+      expect(aliceActors.rows).toHaveLength(1);
+
+      // Token whose `sub` matches an existing agent actor ID does NOT take over that actor.
+      const subMatchesAgentToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
+        sub: agentActorId,
+        name: "Impersonator",
+        iss: issuer,
+        aud: audience,
+        exp: Math.floor(Date.now() / 1000) + 300,
+      });
+
+      expect(
+        (
+          await app.fetch(
+            new Request("http://neon.local/v1/channels", {
+              headers: { authorization: `Bearer ${subMatchesAgentToken}` },
+            }),
+          )
+        ).status,
+      ).toBe(200);
+
+      const mappedForAgentSub = await app.db.query(
+        "SELECT actor_id FROM neon_auth_identities WHERE org_id = ? AND subject = ?",
+        [defaultOrgId, agentActorId],
+      );
+
+      expect(mappedForAgentSub.rows[0]?.actor_id).toBeTruthy();
+      expect(mappedForAgentSub.rows[0]?.actor_id).not.toBe(agentActorId);
 
       // Second fresh Neon Auth user signed with RS256.
       const freshBobToken = signJwt("RS256", rsaPair.privateKey, "k-rsa-1", {
@@ -147,17 +198,23 @@ describe("e2e: examples/neon-baas full stack", () => {
         exp: Math.floor(Date.now() / 1000) + 300,
       });
 
-      // Expired token, wrong issuer, and wrong audience are all rejected with 401.
+      // Expired, missing-exp, wrong-issuer, and wrong-audience tokens are all rejected with 401.
       const expiredToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
         sub: "neon_user_alice_001",
         iss: issuer,
         aud: audience,
-        exp: Math.floor(Date.now() / 1000) - 10,
+        exp: Math.floor(Date.now() / 1000) - 60,
+      });
+
+      const missingExpToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
+        sub: "neon_user_alice_001",
+        iss: issuer,
+        aud: audience,
       });
 
       const wrongIssuerToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
         sub: "neon_user_alice_001",
-        iss: "https://wrong.issuer.example",
+        iss: authBaseUrl,
         aud: audience,
         exp: Math.floor(Date.now() / 1000) + 300,
       });
@@ -169,7 +226,7 @@ describe("e2e: examples/neon-baas full stack", () => {
         exp: Math.floor(Date.now() / 1000) + 300,
       });
 
-      for (const badToken of [expiredToken, wrongIssuerToken, wrongAudToken]) {
+      for (const badToken of [expiredToken, missingExpToken, wrongIssuerToken, wrongAudToken]) {
         expect(
           (
             await app.fetch(
@@ -180,6 +237,23 @@ describe("e2e: examples/neon-baas full stack", () => {
           ).status,
         ).toBe(401);
       }
+
+      // Missing org during identity provisioning surfaces as 500 (not 503 auth outage).
+      const missingOrgToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
+        sub: "neon_user_missing_org",
+        org_id: "org_does_not_exist",
+        iss: issuer,
+        aud: audience,
+        exp: Math.floor(Date.now() / 1000) + 300,
+      });
+
+      const missingOrgRes = await app.fetch(
+        new Request("http://neon.local/v1/channels", {
+          headers: { authorization: `Bearer ${missingOrgToken}` },
+        }),
+      );
+
+      expect(missingOrgRes.status).toBe(500);
 
       // Alice creates a private channel and appends a message using her fresh Neon Auth JWT.
       const createRes = await app.fetch(
@@ -303,7 +377,7 @@ describe("e2e: examples/neon-baas full stack", () => {
 
       expect(jwksFailRes.status).toBe(503);
 
-      // Maintenance route rejects unauthorized requests and succeeds with valid secret.
+      // Maintenance route rejects unauthorized requests and succeeds with valid secret or Neon Function Trigger delivery.
       expect(
         (await app.fetch(new Request("http://neon.local/internal/maintain", { method: "POST" })))
           .status,

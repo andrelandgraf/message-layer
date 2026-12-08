@@ -1,18 +1,43 @@
 import { createS3ChunkStorage } from "@neon/durable-streams/s3";
 import { Effect } from "effect";
-import { createPostgresDatabaseFromPool } from "message-layer";
+import { MessageLayer, createPostgresDatabaseFromPool } from "message-layer";
 import { migrateNeonDurableStreams } from "message-layer/transports/neon-durable-streams";
 import { Pool } from "pg";
+import { IDENTITY_TABLE_SQL } from "./app.js";
 
-const IDENTITY_TABLE_SQL = `
-CREATE TABLE IF NOT EXISTS neon_auth_identities (
-  org_id TEXT NOT NULL,
-  subject TEXT NOT NULL,
-  actor_id TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  PRIMARY KEY (org_id, subject)
-);
-`;
+const ensureDefaultOrg = async (
+  db: Awaited<ReturnType<typeof createPostgresDatabaseFromPool>>,
+): Promise<string> => {
+  const configuredOrgId = process.env.MESSAGE_LAYER_ORG_ID?.trim();
+
+  if (configuredOrgId !== undefined && configuredOrgId.length > 0) {
+    const existing = await db.query("SELECT id FROM organizations WHERE id = ?", [configuredOrgId]);
+
+    if (existing.rows.length === 0) {
+      throw new Error(
+        `Configured MESSAGE_LAYER_ORG_ID (${configuredOrgId}) does not exist in organizations table`,
+      );
+    }
+
+    return configuredOrgId;
+  }
+
+  const orgName = process.env.MESSAGE_LAYER_ORG_NAME?.trim() || "Neon BaaS";
+  const found = await db.query("SELECT id FROM organizations WHERE name = ? LIMIT 1", [orgName]);
+  const existingId = found.rows[0]?.id;
+
+  if (typeof existingId === "string" && existingId.length > 0) {
+    return existingId;
+  }
+
+  const service = new MessageLayer(db);
+
+  try {
+    return await service.createOrg(orgName);
+  } finally {
+    await service.dispose();
+  }
+};
 
 const main = async (): Promise<void> => {
   const connectionString =
@@ -53,6 +78,7 @@ const main = async (): Promise<void> => {
     });
 
     await db.query(IDENTITY_TABLE_SQL);
+    const orgId = await ensureDefaultOrg(db);
     await db.close?.();
 
     const applied = await Effect.runPromise(
@@ -66,6 +92,7 @@ const main = async (): Promise<void> => {
     console.log(
       JSON.stringify({
         ok: true,
+        orgId,
         messageLayerSchema: "applied",
         durableStreamsMigrations: applied,
         storageIdentity: objects?.identity ?? null,

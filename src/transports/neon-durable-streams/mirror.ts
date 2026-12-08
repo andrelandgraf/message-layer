@@ -191,10 +191,6 @@ export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer =
   };
 
   const enqueueMirror = async (event: DomainEvent): Promise<void> => {
-    if (closed) {
-      return;
-    }
-
     const actions = resolveMirrorActions(event);
 
     if (actions.length === 0) {
