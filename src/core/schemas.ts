@@ -1,4 +1,4 @@
-import { Effect, Result, Schema } from "effect";
+import { Effect, Predicate, Result, Schema, SchemaIssue } from "effect";
 import { ValidationFailedError } from "./errors.js";
 
 export type JsonValue = Schema.Json;
@@ -138,5 +138,28 @@ export const parseJsonValueResult = <A, I>(
     return { ok: true, data: result.success };
   }
 
-  return { ok: false, message: String(result.failure) };
+  return { ok: false, message: formatSchemaError(result.failure) };
+};
+
+export const formatSchemaError = (error: Schema.SchemaError): string => {
+  const formatted = SchemaIssue.makeFormatterStandardSchemaV1()(error.issue);
+
+  return formatted.issues
+    .map((issue) => {
+      const path =
+        issue.path === undefined || issue.path.length === 0
+          ? ""
+          : issue.path
+              .map((segment) =>
+                Predicate.isString(segment) ||
+                Predicate.isNumber(segment) ||
+                Predicate.isSymbol(segment)
+                  ? String(segment)
+                  : String(segment.key),
+              )
+              .join(".");
+
+      return path.length > 0 ? `${path}: ${issue.message}` : issue.message;
+    })
+    .join("; ");
 };

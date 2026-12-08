@@ -30,7 +30,8 @@
  */
 
 import { randomUUID } from "node:crypto";
-import { Result, Schema, SchemaIssue } from "effect";
+import { Result, Schema } from "effect";
+import { formatSchemaError } from "../core/schemas.js";
 import { parsePrincipalHeader } from "../http/helpers.js";
 import {
   JsonRecordSchema,
@@ -115,10 +116,7 @@ const CloseBodySchema = Schema.Struct({
 function decodeOrThrow<A>(schema: Schema.Decoder<A>, input: unknown): A {
   const result = Schema.decodeUnknownResult(schema)(input);
   if (Result.isFailure(result)) {
-    const msg = SchemaIssue.makeFormatterStandardSchemaV1()(result.failure.issue)
-      .issues.map((i) => i.message)
-      .join("; ");
-    throw new ValidationError(msg || "invalid request");
+    throw new ValidationError(formatSchemaError(result.failure));
   }
   return result.success;
 }

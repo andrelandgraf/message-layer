@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Result, Schema, SchemaIssue } from "effect";
+import { Result, Schema } from "effect";
+import { formatSchemaError } from "../core/schemas.js";
 import { parsePrincipalHeader } from "../http/helpers.js";
 import {
   PermissionError,
@@ -821,10 +822,7 @@ export function memoryPlugin(_options?: Record<string, unknown>): ServerPlugin {
           const body = await c.req.json().catch(() => ({}));
           const decoded = Schema.decodeUnknownResult(PromoteBodySchema)(body ?? {});
           if (Result.isFailure(decoded)) {
-            const msg = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue)
-              .issues.map((i) => i.message)
-              .join("; ");
-            throw new ValidationError(msg || "invalid request");
+            throw new ValidationError(formatSchemaError(decoded.failure));
           }
           summary = decoded.success.summary;
         } catch (error) {

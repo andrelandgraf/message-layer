@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
-import { Result, Schema, SchemaIssue } from "effect";
+import { Result, Schema } from "effect";
+import { formatSchemaError } from "../core/schemas.js";
 import { parsePrincipalHeader } from "../http/helpers.js";
 import {
   PermissionError,
@@ -48,7 +49,7 @@ const SEARCH_ENTITY_VALUES = ["actor", "channel", "thread", "message", "memory"]
 const SearchEntityTypeSchema = Schema.Literals(SEARCH_ENTITY_VALUES);
 
 const SearchQuerySchema = Schema.Struct({
-  q: Schema.Trim.check(Schema.isMinLength(1, { message: "q is required" })),
+  q: Schema.Trim.check(Schema.isMinLength(1, { message: "is required" })),
   entityTypes: Schema.optional(Schema.Array(SearchEntityTypeSchema)),
   streamId: Schema.optional(Schema.String),
   actorType: Schema.optional(Schema.Literals(["human", "agent", "app"])),
@@ -56,7 +57,7 @@ const SearchQuerySchema = Schema.Struct({
 });
 
 const SuggestQuerySchema = Schema.Struct({
-  q: Schema.Trim.check(Schema.isMinLength(1, { message: "q is required" })),
+  q: Schema.Trim.check(Schema.isMinLength(1, { message: "is required" })),
   limit: Schema.optional(Schema.Int.check(Schema.isGreaterThan(0), Schema.isLessThanOrEqualTo(20))),
 });
 
@@ -708,10 +709,7 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
           if (Result.isFailure(decoded)) {
-            const msg = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue)
-              .issues.map((i) => i.message)
-              .join("; ");
-            throw new ValidationError(msg || "invalid query");
+            throw new ValidationError(formatSchemaError(decoded.failure));
           }
           parsed = decoded.success;
         } catch (error) {
@@ -767,10 +765,7 @@ export function searchPlugin(_options?: Record<string, unknown>): ServerPlugin {
             limit: c.req.query("limit") ? Number(c.req.query("limit")) : undefined,
           });
           if (Result.isFailure(decoded)) {
-            const msg = SchemaIssue.makeFormatterStandardSchemaV1()(decoded.failure.issue)
-              .issues.map((i) => i.message)
-              .join("; ");
-            throw new ValidationError(msg || "invalid query");
+            throw new ValidationError(formatSchemaError(decoded.failure));
           }
           parsed = decoded.success;
         } catch (error) {
