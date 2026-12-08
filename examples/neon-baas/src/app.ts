@@ -1,14 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
 import { createNeonRealtimeNotifier } from "@neon/durable-streams/neon";
 import { createS3ChunkStorage } from "@neon/durable-streams/s3";
-import { createRealtime, rawSql } from "@neon/realtime/server";
 import { Effect, Result, Schema } from "effect";
 import {
   InProcessEventBus,
   LocalFileSystemStorageAdapter,
   MessageLayer,
-  NotFoundError,
-  PermissionError,
   createApp,
   createPostgresDatabaseFromPool,
 } from "message-layer";
@@ -34,13 +31,6 @@ CREATE TABLE IF NOT EXISTS neon_auth_identities (
   PRIMARY KEY (org_id, subject)
 );
 `;
-
-const SealRequestSchema = Schema.Struct({
-  streamId: Schema.String,
-  limit: Schema.optional(
-    Schema.Finite.pipe(Schema.check(Schema.isInt(), Schema.isBetween({ minimum: 1, maximum: 200 }))),
-  ),
-});
 
 export type NeonBaasAppOptions = {
   readonly pool: Pool;
@@ -84,16 +74,6 @@ export type NeonBaasApp = {
   readonly db: SqlDatabase;
   readonly transport: NeonDurableStreamsTransport;
   readonly close: () => Promise<void>;
-};
-
-type LiveMessageRow = {
-  readonly id: string;
-  readonly org_id: string;
-  readonly stream_id: string;
-  readonly stream_seq: number;
-  readonly actor_id: string;
-  readonly created_at: string;
-  readonly redacted: number;
 };
 
 const formatErrorMessage = (error: unknown): string =>
@@ -176,6 +156,25 @@ const createAppStorage = (options: NeonBaasAppOptions): StorageAdapter => {
 
 const createIdentityResolver = (pool: Pool, db: SqlDatabase, service: MessageLayer) => {
   const inflight = new Map<string, Promise<string>>();
+  // Hold at most one advisory-lock client per isolate so concurrent first-time logins cannot exhaust the pool.
+  let lockTail: Promise<void> = Promise.resolve();
+
+  const runSerialized = async <T>(work: () => Promise<T>): Promise<T> => {
+    const previous = lockTail;
+    let release!: () => void;
+
+    lockTail = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+
+    await previous;
+
+    try {
+      return await work();
+    } finally {
+      release();
+    }
+  };
 
   const provision = async (
     orgId: string,
@@ -193,38 +192,40 @@ const createIdentityResolver = (pool: Pool, db: SqlDatabase, service: MessageLay
       return mapped;
     }
 
-    const lockKey = `${orgId}:${subject}`;
-    const lockClient = await pool.connect();
+    return runSerialized(async () => {
+      const lockKey = `${orgId}:${subject}`;
+      const lockClient = await pool.connect();
 
-    try {
-      await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
+      try {
+        await lockClient.query("SELECT pg_advisory_lock(hashtext($1))", [lockKey]);
 
-      const locked = await db.query(
-        "SELECT actor_id FROM neon_auth_identities WHERE org_id = ? AND subject = ?",
-        [orgId, subject],
-      );
+        const locked = await db.query(
+          "SELECT actor_id FROM neon_auth_identities WHERE org_id = ? AND subject = ?",
+          [orgId, subject],
+        );
 
-      const lockedMapped = locked.rows[0]?.actor_id;
+        const lockedMapped = locked.rows[0]?.actor_id;
 
-      if (typeof lockedMapped === "string" && lockedMapped.length > 0) {
-        return lockedMapped;
+        if (typeof lockedMapped === "string" && lockedMapped.length > 0) {
+          return lockedMapped;
+        }
+
+        const newActorId = await service.createActor(orgId, "human", displayName);
+
+        await db.query(
+          `INSERT INTO neon_auth_identities (org_id, subject, actor_id, created_at)
+           VALUES (?, ?, ?, ?)`,
+          [orgId, subject, newActorId, new Date().toISOString()],
+        );
+
+        return newActorId;
+      } finally {
+        await lockClient
+          .query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey])
+          .catch(() => undefined);
+        lockClient.release();
       }
-
-      const newActorId = await service.createActor(orgId, "human", displayName);
-
-      await db.query(
-        `INSERT INTO neon_auth_identities (org_id, subject, actor_id, created_at)
-         VALUES (?, ?, ?, ?)`,
-        [orgId, subject, newActorId, new Date().toISOString()],
-      );
-
-      return newActorId;
-    } finally {
-      await lockClient
-        .query("SELECT pg_advisory_unlock(hashtext($1))", [lockKey])
-        .catch(() => undefined);
-      lockClient.release();
-    }
+    });
   };
 
   return (orgId: string, subject: string, displayName: string): Promise<string> => {
@@ -293,14 +294,6 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
         })
       : undefined;
 
-  const realtimeSealer =
-    options.realtime !== undefined
-      ? createRealtime({
-          secret: options.realtime.secret,
-          db: databaseName,
-        })
-      : null;
-
   if (options.autoMigrateStreams ?? true) {
     await Effect.runPromise(
       migrateNeonDurableStreams(options.pool, {
@@ -367,63 +360,6 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
       logger(`[neon-durable-streams] ${formatErrorMessage(error)}`);
     },
   });
-
-  const handleRealtimeSeal = async (request: Request, principal: Principal): Promise<Response> => {
-    if (realtimeSealer === null) {
-      return Response.json(
-        { error: { code: "realtime_unconfigured", message: "Neon Realtime is not configured" } },
-        { status: 503 },
-      );
-    }
-
-    const rawText = await request.text();
-    const decoded = Schema.decodeResult(Schema.fromJsonString(SealRequestSchema))(rawText);
-
-    if (Result.isFailure(decoded)) {
-      return Response.json(
-        {
-          error: {
-            code: "validation_error",
-            message: "streamId (and optional integer limit 1..200) required",
-          },
-        },
-        { status: 400 },
-      );
-    }
-
-    const { streamId } = decoded.success;
-    const limit = decoded.success.limit ?? 50;
-
-    try {
-      await service.assertCanReadStream(principal, streamId);
-    } catch (error) {
-      if (error instanceof PermissionError || error instanceof NotFoundError) {
-        return Response.json(
-          { error: { code: "forbidden", message: "caller cannot read stream" } },
-          { status: 403 },
-        );
-      }
-
-      logger(`[neon-realtime] seal authorization failed: ${formatErrorMessage(error)}`);
-
-      return Response.json(
-        { error: { code: "internal_error", message: "failed to authorize stream" } },
-        { status: 500 },
-      );
-    }
-
-    const sealed = await realtimeSealer.seal({
-      query: rawSql<LiveMessageRow>(
-        "SELECT id, org_id, stream_id, stream_seq, actor_id, created_at, redacted FROM messages WHERE org_id = $1 AND stream_id = $2 ORDER BY stream_seq DESC LIMIT $3",
-        [principal.orgId, streamId, limit],
-      ),
-    });
-
-    return Response.json({
-      realtimeUrl: options.realtime?.url ?? null,
-      sealedQuery: sealed,
-    });
-  };
 
   const handleMaintenance = async (request: Request): Promise<Response> => {
     const authorized =
@@ -507,7 +443,7 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
             primitives: {
               durableStreams: streamsHealth,
               objectStorage: options.objectStorage !== undefined ? "neon-s3" : "local",
-              realtime: realtimeSealer !== null,
+              realtime: notifier !== undefined,
               auth: authVerifier !== null ? "neon-auth-jwks" : "disabled",
             },
           },
@@ -534,16 +470,6 @@ export const createNeonBaasApp = async (options: NeonBaasAppOptions): Promise<Ne
       verifiedStreamSessions.set(request, sessionOrResponse);
 
       return transport.fetch(request);
-    }
-
-    if (pathname === "/v1/realtime/seal" && request.method === "POST") {
-      const sessionOrResponse = await authenticateSessionOrRespond(request);
-
-      if (sessionOrResponse instanceof Response) {
-        return sessionOrResponse;
-      }
-
-      return handleRealtimeSeal(request, sessionOrResponse.principal);
     }
 
     if (pathname.startsWith("/v1/")) {

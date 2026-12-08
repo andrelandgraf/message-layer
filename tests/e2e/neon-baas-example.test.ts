@@ -30,9 +30,9 @@ const signJwt = (
 };
 
 describe("e2e: examples/neon-baas full stack", () => {
-  it("runs message-layer on Neon BaaS primitives with jose JWKS auth, idempotent identity provisioning, Durable Streams, Realtime Seal, and Maintenance", async () => {
+  it("runs message-layer on Neon BaaS primitives with jose JWKS auth, deadlock-free identity provisioning, Durable Streams, and Maintenance", async () => {
     const pgServer = await startLocalPostgresServer();
-    // Allow one dedicated advisory-lock client alongside concurrent query connections.
+    // Pool size 2 tests that >2 distinct concurrent first-time logins never deadlock the pool.
     const pool = new Pool({ connectionString: pgServer.connectionString, max: 2 });
     const artifactsDir = mkdtempSync(join(tmpdir(), "ml-neon-baas-e2e-"));
 
@@ -119,16 +119,6 @@ describe("e2e: examples/neon-baas full stack", () => {
       expect(
         (await app.fetch(new Request("http://neon.local/v1/stream/streams/ch_1"))).status,
       ).toBe(401);
-      expect(
-        (
-          await app.fetch(
-            new Request("http://neon.local/v1/realtime/seal", {
-              method: "POST",
-              body: JSON.stringify({ streamId: "ch_1" }),
-            }),
-          )
-        ).status,
-      ).toBe(401);
 
       // Fresh Neon Auth user (only `sub`, no `org_id`, no pre-created actor) auto-provisions once even under concurrency.
       const freshAliceToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
@@ -139,7 +129,7 @@ describe("e2e: examples/neon-baas full stack", () => {
         exp: Math.floor(Date.now() / 1000) + 300,
       });
 
-      const concurrentLogins = await Promise.all([
+      const concurrentSameUser = await Promise.all([
         app.fetch(
           new Request("http://neon.local/v1/channels", {
             headers: { authorization: `Bearer ${freshAliceToken}` },
@@ -152,7 +142,7 @@ describe("e2e: examples/neon-baas full stack", () => {
         ),
       ]);
 
-      expect(concurrentLogins.every((res) => res.status === 200)).toBe(true);
+      expect(concurrentSameUser.every((res) => res.status === 200)).toBe(true);
 
       const aliceActors = await app.db.query(
         "SELECT id FROM actors WHERE org_id = ? AND display_name = ?",
@@ -160,6 +150,29 @@ describe("e2e: examples/neon-baas full stack", () => {
       );
 
       expect(aliceActors.rows).toHaveLength(1);
+
+      // Four DISTINCT new identities signing in concurrently against a pool of max: 2 complete without deadlocking.
+      const distinctTokens = [1, 2, 3, 4].map((idx) =>
+        signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
+          sub: `neon_concurrent_user_${idx}`,
+          name: `Concurrent User ${idx}`,
+          iss: issuer,
+          aud: audience,
+          exp: Math.floor(Date.now() / 1000) + 300,
+        }),
+      );
+
+      const concurrentDistinct = await Promise.all(
+        distinctTokens.map((tok) =>
+          app.fetch(
+            new Request("http://neon.local/v1/channels", {
+              headers: { authorization: `Bearer ${tok}` },
+            }),
+          ),
+        ),
+      );
+
+      expect(concurrentDistinct.every((res) => res.status === 200)).toBe(true);
 
       // Token whose `sub` matches an existing agent actor ID does NOT take over that actor.
       const subMatchesAgentToken = signJwt("EdDSA", edPair.privateKey, "k-ed-1", {
@@ -304,7 +317,7 @@ describe("e2e: examples/neon-baas full stack", () => {
       ]);
       expect(replay.upToDate).toBe(true);
 
-      // Bob (authenticated via RS256, auto-provisioned into same org) cannot read Alice's private channel or seal Realtime query.
+      // Bob (authenticated via RS256, auto-provisioned into same org) cannot read Alice's private channel.
       const bobDsRes = await app.fetch(
         new Request(`http://neon.local/v1/stream/streams/${channelId}?offset=-1`, {
           headers: { authorization: `Bearer ${freshBobToken}` },
@@ -312,19 +325,6 @@ describe("e2e: examples/neon-baas full stack", () => {
       );
 
       expect(bobDsRes.status).toBe(403);
-
-      const bobSealRes = await app.fetch(
-        new Request("http://neon.local/v1/realtime/seal", {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${freshBobToken}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ streamId: channelId, limit: 20 }),
-        }),
-      );
-
-      expect(bobSealRes.status).toBe(403);
 
       // JWKS key rotation: ES256 key appears after rotation, forcing a JWKS refresh and authenticating cleanly.
       jwksMode = "rotated";
@@ -335,31 +335,16 @@ describe("e2e: examples/neon-baas full stack", () => {
         exp: Math.floor(Date.now() / 1000) + 300,
       });
 
-      const aliceSealRes = await app.fetch(
-        new Request("http://neon.local/v1/realtime/seal", {
-          method: "POST",
-          headers: {
-            authorization: `Bearer ${rotatedEcToken}`,
-            "content-type": "application/json",
-          },
-          body: JSON.stringify({ streamId: channelId, limit: 20 }),
+      const rotatedReplayRes = await app.fetch(
+        new Request(`http://neon.local/v1/stream/streams/${channelId}?offset=-1`, {
+          headers: { authorization: `Bearer ${rotatedEcToken}` },
         }),
       );
 
-      expect(aliceSealRes.status).toBe(200);
+      expect(rotatedReplayRes.status).toBe(200);
       expect(jwksFetchCount).toBeGreaterThanOrEqual(2);
 
-      const sealedBody = (await aliceSealRes.json()) as {
-        realtimeUrl: string;
-        sealedQuery: { capability: string; queryFingerprint: string; expiresAt: number };
-      };
-
-      expect(sealedBody.realtimeUrl).toBe("wss://ep-demo.realtime.us-east-2.aws.neon.tech");
-      expect(sealedBody.sealedQuery.capability).toBeTruthy();
-      expect(sealedBody.sealedQuery.queryFingerprint).toBeTruthy();
-      expect(sealedBody.sealedQuery.expiresAt).toBeGreaterThan(Date.now());
-
-      // Upstream JWKS failure surfaces as 503 (never silent 401) when forcing refresh on unknown kid.
+      // Upstream JWKS failure surfaces as 503 (never silent 401) on both /v1/* and /v1/stream/*.
       jwksMode = "error";
       const unknownKidToken = signJwt("EdDSA", edPair.privateKey, "k-unknown-99", {
         sub: "neon_user_alice_001",
@@ -384,7 +369,7 @@ describe("e2e: examples/neon-baas full stack", () => {
 
       expect(jwksFailStreamRes.status).toBe(503);
 
-      // Maintenance route rejects unauthorized requests and succeeds with valid secret or Neon Function Trigger delivery.
+      // Maintenance route rejects unauthorized requests and succeeds with valid secret.
       expect(
         (await app.fetch(new Request("http://neon.local/internal/maintain", { method: "POST" })))
           .status,

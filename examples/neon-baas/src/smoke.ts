@@ -46,13 +46,14 @@ const main = async (): Promise<void> => {
   const issuer = new URL(baseUrl).origin;
   const cronSecret = randomBytes(16).toString("hex");
   const realtimeSecret = `nrt_live_1${randomBytes(32).toString("base64url")}`;
+  const smokeSchema = `ds_smoke_${randomBytes(4).toString("hex")}`;
   const artifactsDir = mkdtempSync(join(tmpdir(), "ml-neon-baas-smoke-"));
   const pool = new Pool({ connectionString, max: 3 });
 
   const app = await createNeonBaasApp({
     pool,
     databaseName: decodeURIComponent(new URL(connectionString).pathname.slice(1)) || "neondb",
-    durableStreamsSchema: `ds_smoke_${randomBytes(4).toString("hex")}`,
+    durableStreamsSchema: smokeSchema,
     environmentId: "smoke-local",
     localArtifactsDir: artifactsDir,
     auth: {
@@ -67,8 +68,12 @@ const main = async (): Promise<void> => {
     cronSecret,
   });
 
+  let orgId: string | null = null;
+  let adminActorId: string | null = null;
+
   try {
-    const orgId = await app.service.createOrg("Neon BaaS Smoke Org");
+    orgId = await app.service.createOrg("Neon BaaS Smoke Org");
+    adminActorId = await app.service.createActor(orgId, "human", "Smoke Admin");
 
     const token = signEd25519Jwt(privateKey, "smoke-key-1", {
       sub: "neon-auth-smoke-user-1",
@@ -121,17 +126,6 @@ const main = async (): Promise<void> => {
 
     const replay = await Effect.runPromise(dsClient.readEvents(channelId));
 
-    const sealed = (await assertOkJson(
-      "POST /v1/realtime/seal",
-      await app.fetch(
-        new Request("http://neon.local/v1/realtime/seal", {
-          method: "POST",
-          headers: { ...authHeaders, "content-type": "application/json" },
-          body: JSON.stringify({ streamId: channelId, limit: 25 }),
-        }),
-      ),
-    )) as { sealedQuery?: unknown };
-
     const maintain = await assertOkJson(
       "POST /internal/maintain",
       await app.fetch(
@@ -149,7 +143,6 @@ const main = async (): Promise<void> => {
           channelId,
           replayedEventCount: replay.events.length,
           nextOffset: replay.nextOffset,
-          realtimeSealed: Boolean(sealed.sealedQuery),
           maintain,
         },
         null,
@@ -157,7 +150,21 @@ const main = async (): Promise<void> => {
       ),
     );
   } finally {
+    if (orgId !== null && adminActorId !== null) {
+      await app.db
+        .query("DELETE FROM neon_auth_identities WHERE org_id = ?", [orgId])
+        .catch(() => undefined);
+      await app.service
+        .deleteOrg(
+          { orgId, actorId: adminActorId, scopes: ["org:admin"], provider: "smoke" },
+          orgId,
+        )
+        .catch(() => undefined);
+      await app.transport.flush().catch(() => undefined);
+    }
+
     await app.close();
+    await pool.query(`DROP SCHEMA IF EXISTS "${smokeSchema}" CASCADE`).catch(() => undefined);
     await pool.end();
     rmSync(artifactsDir, { recursive: true, force: true });
   }

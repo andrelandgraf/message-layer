@@ -2,6 +2,7 @@ import { attachDatabasePool } from "@neon/functions";
 import { Pool } from "pg";
 import { createNeonBaasApp } from "./app.js";
 import type { NeonBaasApp } from "./app.js";
+import { readDurableStreamsEnv } from "./env.js";
 
 const requireEnv = (name: string): string => {
   const value = process.env[name]?.trim();
@@ -40,17 +41,16 @@ let appPromise: Promise<NeonBaasApp> | null = null;
 const getApp = async (): Promise<NeonBaasApp> => {
   if (appPromise === null) {
     const jwksUrl = process.env.NEON_AUTH_JWKS_URL?.trim();
-    const s3Endpoint = process.env.AWS_ENDPOINT_URL_S3?.trim();
-    const s3Region = process.env.AWS_REGION?.trim() || "us-east-2";
     const realtimeSecret = process.env.NEON_REALTIME_SECRET?.trim();
+    const streamsEnv = readDurableStreamsEnv(process.env);
 
     appPromise = createNeonBaasApp({
       pool,
       databaseName,
       initializeSchema: false,
       autoMigrateStreams: false,
-      durableStreamsSchema: process.env.DS_SCHEMA?.trim() || "durable_streams",
-      environmentId: process.env.DS_ENVIRONMENT_ID?.trim() || undefined,
+      durableStreamsSchema: streamsEnv.schema,
+      environmentId: streamsEnv.environmentId,
       auth:
         jwksUrl !== undefined && jwksUrl.length > 0
           ? {
@@ -61,17 +61,7 @@ const getApp = async (): Promise<NeonBaasApp> => {
             }
           : undefined,
       allowHeaderPrincipalFallback: process.env.ALLOW_HEADER_PRINCIPAL_FALLBACK === "true",
-      objectStorage:
-        s3Endpoint !== undefined && s3Endpoint.length > 0
-          ? {
-              endpoint: s3Endpoint,
-              region: s3Region,
-              artifactsBucket: process.env.ARTIFACTS_BUCKET?.trim() || "artifacts",
-              streamsBucket: process.env.DS_BUCKET?.trim() || "streams",
-              accessKeyId: process.env.AWS_ACCESS_KEY_ID?.trim() || undefined,
-              secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY?.trim() || undefined,
-            }
-          : undefined,
+      objectStorage: streamsEnv.objectStorage,
       realtime:
         realtimeSecret !== undefined && realtimeSecret.length > 0
           ? {

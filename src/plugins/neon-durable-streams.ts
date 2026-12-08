@@ -150,7 +150,6 @@ export const neonDurableStreamsPlugin = (
       const forward = async (c: { readonly req: { readonly raw: Request } }) =>
         activeTransport.fetch(c.req.raw);
 
-      ctx.app.all(basePath, forward);
       ctx.app.all(`${basePath}/*`, forward);
     },
     dispose: async () => {

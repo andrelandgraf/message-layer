@@ -4,6 +4,7 @@ import { MessageLayer, createPostgresDatabaseFromPool } from "message-layer";
 import { migrateNeonDurableStreams } from "message-layer/transports/neon-durable-streams";
 import { Pool } from "pg";
 import { IDENTITY_TABLE_SQL } from "./app.js";
+import { readDurableStreamsEnv } from "./env.js";
 
 const ensureDefaultOrg = async (
   db: Awaited<ReturnType<typeof createPostgresDatabaseFromPool>>,
@@ -48,28 +49,24 @@ const main = async (): Promise<void> => {
   }
 
   const directPool = new Pool({ connectionString, max: 2 });
-
-  const s3Endpoint = process.env.AWS_ENDPOINT_URL_S3?.trim();
-  const streamsBucket = process.env.DS_BUCKET?.trim();
+  const streamsEnv = readDurableStreamsEnv(process.env);
 
   const objects =
-    s3Endpoint !== undefined &&
-    s3Endpoint.length > 0 &&
-    streamsBucket !== undefined &&
-    streamsBucket.length > 0
-      ? createS3ChunkStorage({
-          endpoint: s3Endpoint,
-          region: process.env.AWS_REGION?.trim() || "us-east-2",
-          bucket: streamsBucket,
+    streamsEnv.objectStorage === undefined
+      ? undefined
+      : createS3ChunkStorage({
+          endpoint: streamsEnv.objectStorage.endpoint,
+          region: streamsEnv.objectStorage.region,
+          bucket: streamsEnv.objectStorage.streamsBucket,
           credentials:
-            process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY
+            streamsEnv.objectStorage.accessKeyId !== undefined &&
+            streamsEnv.objectStorage.secretAccessKey !== undefined
               ? {
-                  accessKeyId: process.env.AWS_ACCESS_KEY_ID,
-                  secretAccessKey: process.env.AWS_SECRET_ACCESS_KEY,
+                  accessKeyId: streamsEnv.objectStorage.accessKeyId,
+                  secretAccessKey: streamsEnv.objectStorage.secretAccessKey,
                 }
               : undefined,
-        })
-      : undefined;
+        });
 
   try {
     const db = await createPostgresDatabaseFromPool(directPool, {
@@ -83,8 +80,8 @@ const main = async (): Promise<void> => {
 
     const applied = await Effect.runPromise(
       migrateNeonDurableStreams(directPool, {
-        schema: process.env.DS_SCHEMA?.trim() || "durable_streams",
-        environmentId: process.env.DS_ENVIRONMENT_ID?.trim(),
+        schema: streamsEnv.schema,
+        environmentId: streamsEnv.environmentId,
         storageIdentity: objects?.identity,
       }),
     );
