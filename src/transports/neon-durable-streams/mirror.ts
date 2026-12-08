@@ -23,6 +23,7 @@ const INTERNAL_ORIGIN = "http://message-layer.internal";
 const DEFAULT_RETRY_BASE_DELAY_MS = 100;
 const DEFAULT_RETRY_MAX_DELAY_MS = 5000;
 const DEFAULT_RETRY_WINDOW_MS = 30_000;
+const DEFAULT_ATTEMPT_TIMEOUT_MS = 10_000;
 const DEFAULT_MAX_PRODUCER_CURSORS = 4096;
 const DEFAULT_MAX_PENDING_ACTIONS = 1024;
 const DEFAULT_MIRROR_CONCURRENCY = 2;
@@ -57,9 +58,11 @@ type MirrorDependencies = {
   readonly retryBaseDelayMs?: number;
   readonly retryMaxDelayMs?: number;
   readonly retryWindowMs?: number;
+  readonly attemptTimeoutMs?: number;
   readonly maxProducerCursors?: number;
   readonly maxPendingActions?: number;
   readonly maxConcurrency?: number;
+  readonly runtimeLayer?: Layer.Layer<never>;
 };
 
 type MirrorRequestTarget = {
@@ -177,6 +180,9 @@ const appendOnce = async (attempt: AppendAttempt): Promise<MirrorResponseSummary
   let finalResponse = await postEventFrame(attempt);
 
   if (finalResponse.status === 404) {
+    // Advance epoch before PUT so retries cannot collide with a newly created stream if PUT's response is lost.
+    attempt.producer.advanceEpoch();
+
     const created = await attempt.deps.server.fetch(
       createInternalRequest(attempt.deps, attempt.target.orgId, attempt.target.url, {
         method: "PUT",
@@ -185,13 +191,8 @@ const appendOnce = async (attempt: AppendAttempt): Promise<MirrorResponseSummary
       }),
     );
 
-    if (created.status === 200 || created.status === 201) {
-      // Fresh stream has no producer state; start a clean epoch at seq 0 so the first append is accepted.
-      attempt.producer.advanceEpoch();
-      finalResponse = await postEventFrame(attempt);
-    } else {
-      finalResponse = created;
-    }
+    finalResponse =
+      created.status === 200 || created.status === 201 ? await postEventFrame(attempt) : created;
   }
 
   return finalResponse.status === 200 || finalResponse.status === 204
@@ -201,7 +202,9 @@ const appendOnce = async (attempt: AppendAttempt): Promise<MirrorResponseSummary
 
 const runMirrorOperationEffect = (input: MirrorOperationInput): Effect.Effect<void> =>
   Effect.gen(function* () {
-    // Acquire a pool-concurrency permit per attempt so sleeping retries never block healthy streams.
+    const attemptTimeoutMs = input.deps.attemptTimeoutMs ?? DEFAULT_ATTEMPT_TIMEOUT_MS;
+
+    // Acquire a pool-concurrency permit per timed attempt so hung or sleeping retries never block healthy streams.
     const response = yield* input.semaphore.withPermits(1)(
       Effect.tryPromise({
         try: async (signal) => input.execute(signal),
@@ -210,7 +213,17 @@ const runMirrorOperationEffect = (input: MirrorOperationInput): Effect.Effect<vo
             message: toTransportErrorMessage(cause),
             cause,
           }),
-      }),
+      }).pipe(
+        Effect.timeoutOrElse({
+          duration: Duration.millis(attemptTimeoutMs),
+          orElse: () =>
+            Effect.fail(
+              RetryableMirrorError.make({
+                message: `[neon-durable-streams] ${input.operation} ${input.target.streamPath} timed out after ${attemptTimeoutMs}ms`,
+              }),
+            ),
+        }),
+      ),
     );
 
     if (input.isSuccessStatus(response.status)) {
@@ -349,7 +362,7 @@ const buildActionEffect = (
 };
 
 export const createStreamMirrorer = (deps: MirrorDependencies): StreamMirrorer => {
-  const runtime = ManagedRuntime.make(Layer.empty);
+  const runtime = ManagedRuntime.make(deps.runtimeLayer ?? Layer.empty);
   const producers = createProducerRegistry(deps.maxProducerCursors ?? DEFAULT_MAX_PRODUCER_CURSORS);
   const maxPendingActions = deps.maxPendingActions ?? DEFAULT_MAX_PENDING_ACTIONS;
   const semaphore = Semaphore.makeUnsafe(deps.maxConcurrency ?? DEFAULT_MIRROR_CONCURRENCY);

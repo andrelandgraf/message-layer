@@ -1,7 +1,7 @@
 import { createServer as createHttpServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import type { StreamNotifier } from "@neon/durable-streams/neon";
-import { Cause, Effect, Exit } from "effect";
+import { Cause, Effect, Exit, Layer, Tracer } from "effect";
 import { Pool } from "pg";
 import { afterEach, describe, expect, it } from "vitest";
 import { InProcessEventBus } from "../src/event-bus.js";
@@ -1596,6 +1596,18 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         },
       };
 
+      const recordedSpans: Tracer.NativeSpan[] = [];
+
+      const recordingTracer = Tracer.make({
+        span: (options) => {
+          const span = new Tracer.NativeSpan(options);
+
+          recordedSpans.push(span);
+
+          return span;
+        },
+      });
+
       const mirrorer = createStreamMirrorer({
         server: forwardServer,
         internalRequests: new WeakMap(),
@@ -1608,6 +1620,7 @@ describe("neon-durable-streams transport adapter and plugin", () => {
         retryMaxDelayMs: 10,
         retryWindowMs: 500,
         maxProducerCursors: 2,
+        runtimeLayer: Layer.succeed(Tracer.Tracer, recordingTracer),
       });
 
       try {
@@ -1638,6 +1651,18 @@ describe("neon-durable-streams transport adapter and plugin", () => {
 
         expect(perm400Report?.message).toContain("bad payload");
         expect(perm400Report?.message.endsWith("...")).toBe(true);
+
+        const perm400Span = recordedSpans.find(
+          (span) =>
+            span.name === "neon_durable_streams.mirror_append" &&
+            span.attributes.get("stream_id") === "perm-400",
+        );
+
+        expect(perm400Span?.status._tag).toBe("Ended");
+
+        if (perm400Span?.status._tag === "Ended") {
+          expect(Exit.isFailure(perm400Span.status.exit)).toBe(true);
+        }
 
         await mirrorer.enqueueMirror({
           type: "message.appended",
@@ -1764,6 +1789,137 @@ describe("neon-durable-streams transport adapter and plugin", () => {
           setTimeout(resolve, 100);
         });
         expect(always503Hits).toBe(hitsAtDispose);
+
+        // Verify a hung mirror fetch times out and releases its concurrency permit so healthy streams still mirror.
+        const hungSignalsAborted: boolean[] = [];
+        const healthyMirrored: string[] = [];
+        const timeoutReports: Error[] = [];
+
+        const hungMirrorer = createStreamMirrorer({
+          server: {
+            fetch: async (request: Request): Promise<Response> => {
+              if (request.url.includes("hung-stream")) {
+                return new Promise<Response>(() => {
+                  request.signal.addEventListener("abort", () => {
+                    hungSignalsAborted.push(true);
+                  });
+                });
+              }
+
+              healthyMirrored.push(request.url);
+
+              return new Response(null, { status: 204 });
+            },
+          },
+          internalRequests: new WeakMap(),
+          basePath: "/v1/stream",
+          onFailure: (err) => {
+            timeoutReports.push(err);
+          },
+          maxRetries: 0,
+          attemptTimeoutMs: 40,
+          maxConcurrency: 2,
+        });
+
+        try {
+          const hung1 = hungMirrorer.enqueueMirror({
+            type: "message.appended",
+            payload: { n: 1 },
+            orgId,
+            streamId: "hung-stream-1",
+            streamSeq: 1,
+            createdAt: "2026-12-07T00:00:00.000Z",
+          });
+
+          const hung2 = hungMirrorer.enqueueMirror({
+            type: "message.appended",
+            payload: { n: 2 },
+            orgId,
+            streamId: "hung-stream-2",
+            streamSeq: 2,
+            createdAt: "2026-12-07T00:00:00.000Z",
+          });
+
+          const healthy = hungMirrorer.enqueueMirror({
+            type: "message.appended",
+            payload: { n: 3 },
+            orgId,
+            streamId: "healthy-stream",
+            streamSeq: 3,
+            createdAt: "2026-12-07T00:00:00.000Z",
+          });
+
+          await Promise.all([hung1, hung2, healthy]);
+          expect(healthyMirrored).toHaveLength(1);
+          expect(hungSignalsAborted).toHaveLength(2);
+          expect(
+            timeoutReports.filter((err) => err.message.includes("timed out after 40ms")),
+          ).toHaveLength(2);
+        } finally {
+          await hungMirrorer.dispose();
+        }
+
+        // Verify client spans record Success on caller 403 and Failure on server 500.
+        const clientSpans: Tracer.NativeSpan[] = [];
+
+        const clientTracer = Tracer.make({
+          span: (options) => {
+            const span = new Tracer.NativeSpan(options);
+
+            clientSpans.push(span);
+
+            return span;
+          },
+        });
+
+        const tracedClient = createNeonDurableStreamsClient({
+          baseUrl: "http://localhost",
+          fetch: async (request: Request): Promise<Response> =>
+            request.url.includes("denied-stream")
+              ? new Response("denied", { status: 403 })
+              : new Response("server down", { status: 500 }),
+        });
+
+        expectAccessDenied(
+          await Effect.runPromiseExit(
+            Effect.provideService(
+              tracedClient.readEvents("denied-stream"),
+              Tracer.Tracer,
+              clientTracer,
+            ),
+          ),
+          403,
+        );
+
+        expectTransportFailure(
+          await Effect.runPromiseExit(
+            Effect.provideService(
+              tracedClient.readEvents("server-500-stream"),
+              Tracer.Tracer,
+              clientTracer,
+            ),
+          ),
+          500,
+        );
+
+        const deniedSpan = clientSpans.find(
+          (span) => span.attributes.get("stream_id") === "denied-stream",
+        );
+
+        const error500Span = clientSpans.find(
+          (span) => span.attributes.get("stream_id") === "server-500-stream",
+        );
+
+        expect(deniedSpan?.status._tag).toBe("Ended");
+        expect(error500Span?.status._tag).toBe("Ended");
+
+        if (deniedSpan?.status._tag === "Ended") {
+          expect(Exit.isSuccess(deniedSpan.status.exit)).toBe(true);
+        }
+
+        if (error500Span?.status._tag === "Ended") {
+          expect(Exit.isFailure(error500Span.status.exit)).toBe(true);
+        }
       } finally {
         await mirrorer.dispose();
         await new Promise<void>((resolve) => mirrorFaultServer.close(() => resolve()));
