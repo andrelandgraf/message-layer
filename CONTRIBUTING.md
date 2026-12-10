@@ -49,16 +49,12 @@ When `NEON_TEST_DATABASE_URL` is not set, the test provisions a claimable databa
 
 ## Publishing to npm
 
-The package is ready to publish. The build step runs automatically via `prepublishOnly`:
+Every merge to `main` automatically publishes a new version to npm and creates a matching GitHub Release via `.github/workflows/release.yml` once `verify` passes:
 
-```bash
-npm publish --access public
-```
-
-Before publishing, check that the name is available:
-```bash
-npm info message-layer
-```
+- **Version selection:** `scripts/release-version.ts` reads `package.json`, the npm registry packument (including unpublished `time` entries), and `v*` git tags. If `package.json#version` is higher than every released version, that exact version is published (for intentional minor or major bumps). Otherwise, the highest released version is patch-incremented (`X.Y.(Z+1)`). No release commit is pushed back to `main`.
+- **Idempotency and safety:** Re-running an older workflow after newer commits have landed on `main` fails fast rather than publishing stale code. If `HEAD` was already published on npm (matched by `gitHead` or a `v*` tag), the workflow skips `npm publish` and ensures the GitHub Release exists.
+- **Authentication:** Uses npm Trusted Publishing (OIDC) with `--provenance --access public`. Configure `neon-solutions` / `message-layer` / workflow `release.yml` under **Trusted Publisher** at `https://www.npmjs.com/package/message-layer/access`.
+- **Manual re-run:** Trigger `Release` via `workflow_dispatch` on `main` if a publish failed due to a transient registry outage or before Trusted Publishing was configured.
 
 ## Repository layout
 
