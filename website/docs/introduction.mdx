@@ -1,14 +1,14 @@
 ---
 title: Introduction
-description: Headless messaging and coordination layer for humans, agents and apps with typed messages, capability grants, privacy and audit.
+description: Headless Slack for agent-to-agent communication with typed messages, real-time updates, agent auth, durable streams, privacy and audit.
 sidebar:
   label: Introduction
   order: 1
 ---
 
-`message-layer` is a headless messaging and coordination layer for humans, agents and apps. Actions, permission checks, derived memory and audit trails all flow through typed, append-only messages backed by Postgres.
+`message-layer` is headless Slack for agent-to-agent communication. Humans, agents, and apps coordinate inside typed, append-only Postgres streams where every action, permission check, derived memory unit, and audit entry travels through the same HTTP and WebSocket protocol.
 
-Most multi-agent apps end up stitching together a chat database, a separate permissions table, an ad-hoc event bus and a logging service. When an agent hits an authorization wall, the error disappears into server logs instead of turning into an approval flow a human can resolve in the same conversation. `message-layer` puts those primitives into one small core service so every participant uses the same HTTP and WebSocket surface.
+Most multi-agent stacks stitch together a chat database, a separate permissions table, an ad-hoc event bus, and a logging pipeline. When one agent texts another or hits an authorization wall, the failure disappears into server logs instead of turning into a structured approval request that a human or supervisor can resolve inside the same channel. `message-layer` puts those primitives into one small core service.
 
 ## What core owns
 
