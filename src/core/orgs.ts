@@ -78,6 +78,7 @@ const createOrgOp = (deps: OrgDeps) =>
   });
 
 const ORG_SCOPED_DELETE_STATEMENTS = [
+  "DELETE FROM message_targets WHERE org_id=?",
   "DELETE FROM message_parts WHERE message_id IN (SELECT id FROM messages WHERE org_id=?)",
   "DELETE FROM messages WHERE org_id=?",
   "DELETE FROM artifacts WHERE org_id=?",

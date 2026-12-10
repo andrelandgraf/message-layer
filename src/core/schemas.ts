@@ -33,6 +33,18 @@ export const StreamTypeSchema = Schema.Literals(["channel", "thread"]);
 
 export type StreamType = typeof StreamTypeSchema.Type;
 
+export const UnreadWatermarkSchema = Schema.Literals(["seen", "ack"]);
+
+export type UnreadWatermark = typeof UnreadWatermarkSchema.Type;
+
+export const MessageQueryScopeSchema = Schema.Literals(["readable", "member"]);
+
+export type MessageQueryScope = typeof MessageQueryScopeSchema.Type;
+
+export const QueryMessagesOrderSchema = Schema.Literals(["asc", "desc"]);
+
+export type QueryMessagesOrder = typeof QueryMessagesOrderSchema.Type;
+
 export const PrincipalSchema = Schema.Struct({
   actorId: Schema.NonEmptyString,
   orgId: Schema.NonEmptyString,

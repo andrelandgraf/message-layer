@@ -26,6 +26,7 @@ import {
   setWebhookSubscriptionEnabledOp,
   suggestEntities,
 } from "./client-plugins.js";
+import { getUnreadSummaryOp, queryMessagesOp } from "./client-query.js";
 import {
   addChannelMemberOp,
   appendMessageOp,
@@ -69,6 +70,8 @@ import type {
   OrgMember,
   PermissionRequest,
   PermissionRequestRecord,
+  QueryMessagesOptions,
+  QueryMessagesResult,
   RegisterArtifactInput,
   RegisterCommandInput,
   RegisteredCommand,
@@ -79,6 +82,8 @@ import type {
   SearchSuggestion,
   StreamEvent,
   Thread,
+  UnreadSummaryOptions,
+  UnreadSummaryResult,
   WaitForPermissionResolutionOptions,
   WebSocketHandle,
   WebhookSubscription,
@@ -102,11 +107,17 @@ export type {
   MemoryUnit,
   MessageLayerClientOptions,
   MessagePart,
+  MessageQueryFilter,
+  MessageQueryScope,
   MessageRecord,
   OrgMember,
   PermissionRequest,
   PermissionRequestRecord,
   Principal,
+  QueriedMessageRecord,
+  QueryMessagesOptions,
+  QueryMessagesOrder,
+  QueryMessagesResult,
   RegisterArtifactInput,
   RegisterCommandInput,
   RegisteredCommand,
@@ -117,6 +128,10 @@ export type {
   SearchSuggestion,
   StreamEvent,
   Thread,
+  UnreadStreamSummary,
+  UnreadSummaryOptions,
+  UnreadSummaryResult,
+  UnreadWatermark,
   WaitForPermissionResolutionOptions,
   WebSocketEvent,
   WebSocketHandle,
@@ -222,6 +237,14 @@ export class MessageLayerClient {
     options?: { readonly afterSeq?: number; readonly limit?: number },
   ): Promise<MessageRecord[]> {
     return listMessagesOp(this.transport, streamId, options);
+  }
+
+  async queryMessages(options?: QueryMessagesOptions): Promise<QueryMessagesResult> {
+    return queryMessagesOp(this.transport, options);
+  }
+
+  async getUnreadSummary(options?: UnreadSummaryOptions): Promise<UnreadSummaryResult> {
+    return getUnreadSummaryOp(this.transport, options);
   }
 
   async listStreamEvents(

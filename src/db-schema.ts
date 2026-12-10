@@ -75,6 +75,19 @@ CREATE TABLE IF NOT EXISTS message_parts (
   UNIQUE (message_id, part_index)
 );
 
+CREATE TABLE IF NOT EXISTS message_targets (
+  id TEXT PRIMARY KEY,
+  org_id TEXT NOT NULL,
+  message_id TEXT NOT NULL,
+  stream_id TEXT NOT NULL,
+  part_index INTEGER NOT NULL,
+  target_kind TEXT NOT NULL CHECK (target_kind IN ('mention', 'command')),
+  target_actor_id TEXT,
+  command_id TEXT,
+  command_name TEXT,
+  UNIQUE (message_id, part_index, target_kind)
+);
+
 CREATE TABLE IF NOT EXISTS cursors (
   id TEXT PRIMARY KEY,
   org_id TEXT NOT NULL,
@@ -192,6 +205,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_registered_commands_active_unique
   WHERE status IN ('pending', 'active');
 
 CREATE INDEX IF NOT EXISTS idx_messages_stream ON messages(stream_id, stream_seq);
+CREATE INDEX IF NOT EXISTS idx_messages_org_created ON messages(org_id, created_at, stream_id, stream_seq);
+CREATE INDEX IF NOT EXISTS idx_message_targets_actor ON message_targets(org_id, target_actor_id, target_kind, message_id);
+CREATE INDEX IF NOT EXISTS idx_message_targets_command ON message_targets(org_id, command_name, message_id);
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream_id, stream_seq);
 CREATE INDEX IF NOT EXISTS idx_events_org ON events(org_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_audit_org ON audit_events(org_id, audit_seq);
@@ -200,4 +216,56 @@ CREATE INDEX IF NOT EXISTS idx_memberships_channel ON memberships(org_id, channe
 CREATE INDEX IF NOT EXISTS idx_artifacts_stream ON artifacts(org_id, stream_id);
 CREATE INDEX IF NOT EXISTS idx_grants_lookup ON grants(org_id, actor_id, capability, resource_type, active);
 CREATE INDEX IF NOT EXISTS idx_commands_lookup ON registered_commands(org_id, channel_id, name, status);
+
+INSERT INTO message_targets(id,org_id,message_id,stream_id,part_index,target_kind,target_actor_id,command_id,command_name)
+SELECT mp.id || ':mention',
+       m.org_id,
+       mp.message_id,
+       m.stream_id,
+       mp.part_index,
+       'mention',
+       NULLIF(BTRIM((mp.payload_json::jsonb)->>'actorId', E' \t\n\r'), ''),
+       NULL,
+       NULL
+FROM message_parts mp
+INNER JOIN messages m ON m.id = mp.message_id
+WHERE mp.part_type = 'mention'
+  AND NULLIF(BTRIM((mp.payload_json::jsonb)->>'actorId', E' \t\n\r'), '') IS NOT NULL
+ON CONFLICT DO NOTHING;
+
+INSERT INTO message_targets(id,org_id,message_id,stream_id,part_index,target_kind,target_actor_id,command_id,command_name)
+SELECT src.target_id,
+       src.org_id,
+       src.message_id,
+       src.stream_id,
+       src.part_index,
+       'command',
+       src.owner_actor_id,
+       src.command_id,
+       src.canonical_name
+FROM (
+  SELECT mp.id || ':command' AS target_id,
+         m.org_id,
+         mp.message_id,
+         m.stream_id,
+         mp.part_index,
+         NULLIF((e.payload_json::jsonb)->>'ownerActorId', '') AS owner_actor_id,
+         NULLIF((e.payload_json::jsonb)->>'commandId', '') AS command_id,
+         CASE
+           WHEN POSITION(':' IN BTRIM((mp.payload_json::jsonb)->>'command', E' \t\n\r')) > 1
+             THEN NULLIF(BTRIM(SUBSTRING(BTRIM((mp.payload_json::jsonb)->>'command', E' \t\n\r') FROM POSITION(':' IN BTRIM((mp.payload_json::jsonb)->>'command', E' \t\n\r')) + 1), E' \t\n\r'), '')
+           ELSE NULLIF(BTRIM((mp.payload_json::jsonb)->>'command', E' \t\n\r'), '')
+         END AS canonical_name
+  FROM message_parts mp
+  INNER JOIN messages m ON m.id = mp.message_id
+  LEFT JOIN events e
+    ON e.stream_id = m.stream_id
+   AND e.stream_seq = m.stream_seq
+   AND e.org_id = m.org_id
+   AND e.event_type = 'command.invoked'
+   AND ((e.payload_json::jsonb)->>'partIndex')::integer = mp.part_index
+  WHERE mp.part_type = 'command'
+) src
+WHERE src.canonical_name IS NOT NULL
+ON CONFLICT DO NOTHING;
 `;

@@ -14,6 +14,10 @@ const purgeChannelStreamTables = (
 ) =>
   Effect.gen(function* () {
     yield* tx.query(
+      `DELETE FROM message_targets WHERE org_id=? AND stream_id IN (${placeholders})`,
+      streamArgs,
+    );
+    yield* tx.query(
       `DELETE FROM message_parts WHERE message_id IN (SELECT id FROM messages WHERE org_id=? AND stream_id IN (${placeholders}))`,
       streamArgs,
     );

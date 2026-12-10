@@ -6,9 +6,12 @@ import type {
   JsonObject,
   MessagePart,
   MessagePartType,
+  MessageQueryScope,
   PermissionRequestStatus,
+  QueryMessagesOrder,
   RegisteredCommandStatus,
   StreamType,
+  UnreadWatermark,
   Visibility,
 } from "./schemas.js";
 
@@ -26,6 +29,65 @@ export type MessageRecord = {
   redacted: boolean;
   redactedAt: string | null;
   parts: MessageRecordPart[];
+};
+
+export type QueriedMessageRecord = MessageRecord & {
+  streamId: string;
+  streamType: StreamType;
+  channelId: string;
+};
+
+export type MessageQueryFilter = {
+  readonly scope?: MessageQueryScope;
+  readonly streamIds?: readonly string[];
+  readonly channelId?: string;
+  readonly streamTypes?: readonly StreamType[];
+  readonly authorActorId?: string;
+  readonly excludeActorId?: string;
+  readonly excludeSelf?: boolean;
+  readonly partTypes?: readonly MessagePartType[];
+  readonly mentionedActorId?: string;
+  readonly commandOwnerActorId?: string;
+  readonly commandName?: string;
+  readonly targetActorId?: string;
+  readonly since?: string;
+  readonly until?: string;
+  readonly includeRedacted?: boolean;
+};
+
+export type QueryMessagesOptions = MessageQueryFilter & {
+  readonly unread?: UnreadWatermark;
+  readonly order?: QueryMessagesOrder;
+  readonly cursor?: string;
+  readonly limit?: number;
+};
+
+export type QueryMessagesResult = {
+  readonly messages: QueriedMessageRecord[];
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+};
+
+export type UnreadSummaryOptions = MessageQueryFilter & {
+  readonly unread?: UnreadWatermark;
+  readonly limit?: number;
+};
+
+export type UnreadStreamSummary = {
+  readonly streamId: string;
+  readonly streamType: StreamType;
+  readonly channelId: string;
+  readonly unreadCount: number;
+  readonly cursorSeq: number;
+  readonly latestSeq: number;
+  readonly latestCreatedAt: string;
+};
+
+export type UnreadSummaryResult = {
+  readonly unread: UnreadWatermark;
+  readonly totalUnread: number;
+  readonly totalStreams: number;
+  readonly streams: UnreadStreamSummary[];
 };
 
 export type PermissionRequestContext = JsonObject;

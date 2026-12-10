@@ -11,12 +11,44 @@ import {
   requirePrincipalEffect,
 } from "./helpers.js";
 import {
+  parseQueryMessagesParams,
+  parseUnreadSummaryParams,
+} from "./query-messages-params.js";
+import {
   AppendMessageBodySchema,
   RedactMessageBodySchema,
   UpdateCursorBodySchema,
 } from "./schemas.js";
 
-export const registerMessageRoutes = (app: MessageLayerHttpApp): void => {
+const registerMessageQueryRoutes = (app: MessageLayerHttpApp): void => {
+  app.addEffectRoute(
+    "GET",
+    "/v1/messages",
+    Effect.gen(function* () {
+      const principal = yield* requirePrincipalEffect;
+      const req = yield* HttpServerRequest.HttpServerRequest;
+      const options = yield* parseQueryMessagesParams(getSearchParams(req));
+      const messages = yield* MessageService;
+      const result = yield* messages.queryMessages(principal, options);
+
+      return jsonResponse(result);
+    }),
+  );
+
+  app.addEffectRoute(
+    "GET",
+    "/v1/unread",
+    Effect.gen(function* () {
+      const principal = yield* requirePrincipalEffect;
+      const req = yield* HttpServerRequest.HttpServerRequest;
+      const options = yield* parseUnreadSummaryParams(getSearchParams(req));
+      const messages = yield* MessageService;
+      const result = yield* messages.getUnreadSummary(principal, options);
+
+      return jsonResponse(result);
+    }),
+  );
+
   app.addEffectRoute(
     "POST",
     "/v1/messages",
@@ -51,7 +83,9 @@ export const registerMessageRoutes = (app: MessageLayerHttpApp): void => {
       return jsonResponse({ ok: true });
     }),
   );
+};
 
+const registerMessageStreamRoutes = (app: MessageLayerHttpApp): void => {
   app.addEffectRoute(
     "GET",
     "/v1/streams/:streamId/messages",
@@ -111,4 +145,9 @@ export const registerMessageRoutes = (app: MessageLayerHttpApp): void => {
       return jsonResponse({ cursor });
     }),
   );
+};
+
+export const registerMessageRoutes = (app: MessageLayerHttpApp): void => {
+  registerMessageQueryRoutes(app);
+  registerMessageStreamRoutes(app);
 };
