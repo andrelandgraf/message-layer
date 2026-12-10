@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
@@ -251,11 +251,15 @@ async function main(): Promise<void> {
     gitTags,
   });
 
+  if (plan.action === "skip") {
+    process.stdout.write(`::notice::${plan.reason}\n`);
+  }
+
   const githubOutput = process.env.GITHUB_OUTPUT;
   if (githubOutput) {
     const lines =
       plan.action === "skip"
-        ? `action=skip\nreason=${plan.reason}\n`
+        ? "action=skip\n"
         : `action=${plan.action}\nversion=${plan.version}\ntag=${plan.tag}\n`;
     appendFileSync(githubOutput, lines, "utf8");
   }
@@ -263,6 +267,6 @@ async function main(): Promise<void> {
   process.stdout.write(`${JSON.stringify(plan)}\n`);
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   await main();
 }
