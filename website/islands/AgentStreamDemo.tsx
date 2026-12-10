@@ -294,7 +294,11 @@ export function AgentStreamDemo() {
       </div>
 
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted px-3.5 py-2.5">
-        <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
+        <div
+          role="status"
+          aria-live="polite"
+          className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground"
+        >
           <span>GET /v1/audit/verify</span>
           <span className="ml-signal-badge rounded-[2px] px-1.5 py-0.5 font-medium">
             {approved ? "valid: true · 46 rows" : "valid: true · 43 rows"}

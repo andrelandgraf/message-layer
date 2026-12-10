@@ -151,6 +151,7 @@ const attempt = await claude.appendMessage({
   streamId: deployQueueId,
   streamType: "channel",
   parts: [{ type: "text", payload: { text: "Queued hotfix-pool-lease.patch for canary." } }],
+  idempotencyKey: "deploy-hotfix-8f2a9c",
   autoRequestOnDeny: true,
 });`;
 ---
