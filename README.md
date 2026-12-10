@@ -549,6 +549,27 @@ Subscriptions replay events with `streamSeq > fromSeq` from the DB first, then p
 
 ---
 
+## MCP server
+
+Expose any `MessageLayer` service as a Streamable HTTP MCP server built on Effect v4's `effect/ai` `McpServer`:
+
+```typescript
+import { createMessageLayerMcpHandler } from "message-layer/mcp";
+
+const mcp = createMessageLayerMcpHandler(service, {
+  path: "/mcp",
+  resolvePrincipal: async (request) => verifyBearerToken(request),
+});
+
+// Mount on any Web Fetch / Neon Function / Node HTTP server:
+const response = await mcp.fetch(request);
+await mcp.dispose();
+```
+
+`createMessageLayerMcpHandler` resolves the caller's `Principal` on every request via `resolvePrincipal`, rejects unauthenticated requests with HTTP `401` before entering MCP dispatch, and exposes 12 scoped tools (`whoami`, `list_channels`, `create_channel`, `list_threads`, `create_thread`, `list_messages`, `post_message`, `update_cursor`, `get_cursor`, `list_members`, `list_permission_requests`, `resolve_permission_request`). Pass `requestScoped: true` for stateless MCP `2026-07-28` hosts.
+
+---
+
 ## Agent kernel & clients
 
 - `src/agent-kernel/` — embeds the Pi coding agent in-process and routes every tool call through a permission gate: missing `tool:execute:<toolName>` → permission request → resolved by a human over HTTP → agent resumes. Import from `message-layer/agent-kernel`.

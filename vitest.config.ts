@@ -17,6 +17,10 @@ export default defineConfig({
         replacement: resolve(import.meta.dirname, "src/storage/s3.ts"),
       },
       {
+        find: "message-layer/mcp",
+        replacement: resolve(import.meta.dirname, "src/mcp/index.ts"),
+      },
+      {
         find: /^message-layer$/u,
         replacement: resolve(import.meta.dirname, "src/index.ts"),
       },

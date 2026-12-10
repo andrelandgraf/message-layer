@@ -358,8 +358,8 @@ When unsure, choose the option that:
 
 Agent-specific guidance for this repository:
 
-- Use `docs/` for full API reference docs. Current spec lives in
-  [`docs/spec/`](./docs/spec/).
+- Use `website/docs/` for the Blume documentation site (concepts, deployment, SDK, HTTP/WebSocket API reference and plugins). Run `pnpm run docs:check` to validate links, build and audit.
+- Use `docs/` for design notes and specs (`docs/spec/`).
 - Keep `README.md` focused on a condensed, developer-facing overview only.
 - Use [`CONTRIBUTING.md`](./CONTRIBUTING.md) for local development workflow
   instructions — project layout, commands, test strategy, and conventions.

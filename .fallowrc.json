@@ -5,6 +5,8 @@
     "clients/nextjs/.next/**",
     "clients/nextjs/node_modules/**",
     "agents/**/node_modules/**",
+    "website/.blume/**",
+    "website/node_modules/**",
     "references/**"
   ]
 }

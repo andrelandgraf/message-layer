@@ -1,0 +1,56 @@
+---
+title: Neon BaaS deployment
+description: Deploy message-layer on Lakebase Postgres, Neon Functions, Neon Object Storage, Neon Realtime, Durable Streams and Neon Auth.
+---
+
+The repository includes a complete runnable serverless deployment under `examples/neon-baas/` showing how to run `message-layer` on Neon's full backend stack without maintaining a long-lived Node.js server or Redis pub/sub cluster.
+
+## How each primitive maps
+
+| Neon primitive | Role in `examples/neon-baas` |
+| --- | --- |
+| **Lakebase Postgres** | Primary relational store for `message-layer` and `@neon/durable-streams` hot frames and manifests, sharing a single module-scope `pg.Pool` (`max: 5`) wired through `attachDatabasePool(pool)` |
+| **Neon Functions** | Node.js 24 web-standard `fetch(request)` entrypoint (`src/index.ts`) serving the Effect HTTP API, Durable Streams mount (`/v1/stream`) and maintenance route (`/internal/maintain`) |
+| **Neon Object Storage** | Two private S3-compatible buckets declared in `neon.ts`: `artifacts` for `S3StorageAdapter` (`forcePathStyle: true`) and `streams` for `@neon/durable-streams` sealed immutable chunks (`createS3ChunkStorage`) |
+| **Neon Durable Streams** | `@neon/durable-streams` mounted at `/v1/stream/streams/<streamId>`, mirroring `message-layer` `DomainEvent`s post-commit with `message-layer` privacy authorization on reads and bounded live session expiry |
+| **Neon Realtime** | Cross-isolate notifier (`createNeonRealtimeNotifier`) waking `live=long-poll` and `live=sse` stream readers across serverless isolates |
+| **Neon Auth** | Verifies `Authorization: Bearer <jwt>` tokens against `NEON_AUTH_JWKS_URL` using `jose` (`EdDSA`, `RS256` or `ES256`, issuer checked against `NEON_AUTH_BASE_URL` origin, required `exp`) and auto-provisions actor mappings in `neon_auth_identities` under a transaction-scoped advisory lock (`pg_advisory_xact_lock`) |
+
+## Explicit deploy-time migrations
+
+In serverless deployments, running DDL on cold starts causes lock contention and slow startup. Both `neonDurableStreamsPlugin` (`autoMigrate: false` by default) and `examples/neon-baas/src/migrate.ts` run migrations explicitly against the direct connection string (`DATABASE_URL_UNPOOLED`, falling back to `DATABASE_URL`).
+
+```bash
+# Build the root message-layer package first (the example links to ../..)
+pnpm install && pnpm run build
+
+cd examples/neon-baas
+pnpm install
+
+# Link a Neon project and pull branch environment variables
+neon init
+neon env pull .env.local
+
+# Run migrations against DATABASE_URL_UNPOOLED and print MESSAGE_LAYER_ORG_ID
+pnpm run migrate
+
+# Run locally with hot reload
+pnpm run dev
+
+# Configure production env (.env.prod with CRON_SECRET) and deploy
+cp .env.example .env.prod
+pnpm run deploy
+```
+
+## Endpoints exposed by the example
+
+| Endpoint | Purpose |
+| --- | --- |
+| `GET /health` | Reports Durable Streams readiness (`ready`, `mode`, `features`), Object Storage, Realtime and Auth status (returns `503` when `ready` is `false`) |
+| `/v1/*` | Full `message-layer` HTTP API authenticated with Neon Auth Bearer JWTs |
+| `/v1/stream/streams/<streamId>?offset=-1` | Resumable `@neon/durable-streams` reader (supports `&live=long-poll` and `&live=sse`) enforcing `message-layer` stream privacy and bounded session expiry |
+| `POST /internal/maintain` | Authenticated with `Authorization: Bearer $CRON_SECRET`; seals hot stream chunks to Object Storage and reclaims expired state on a cron schedule |
+
+## Transport consistency notes
+
+`@neon/durable-streams` acts as a best-effort, post-commit per-process mirror of `message-layer` stream events. Core Postgres SQL replay (`GET /v1/streams/:streamId/subscribe`) remains the canonical source of truth. If you also use `message-layer/transports/neon-durable-streams` directly from TypeScript, see [Streams and integrations](/plugins/streams-and-integrations#neon-durable-streams).

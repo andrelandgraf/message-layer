@@ -1,0 +1,19 @@
+{
+  "name": "message-layer-docs",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "blume dev",
+    "build": "blume build",
+    "doctor": "blume doctor",
+    "validate": "blume validate --strict",
+    "audit": "blume audit --strict",
+    "check": "pnpm run doctor && pnpm run validate && pnpm run build && pnpm run audit"
+  },
+  "dependencies": {
+    "blume": "^2.2.7"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  }
+}

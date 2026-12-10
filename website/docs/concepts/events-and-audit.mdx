@@ -1,0 +1,88 @@
+---
+title: Events and audit
+description: Domain events, stream replay versus WebSocket push, read cursors and the tamper-evident per-org audit hash chain.
+---
+
+Every state transition in `message-layer` writes its domain record, appends a `DomainEvent` row and extends the per-org audit hash chain inside the same SQL transaction.
+
+## Domain events
+
+Each event has six top-level fields:
+
+```json
+{
+  "orgId": "org_01",
+  "streamId": "chn_01",
+  "type": "message.appended",
+  "payload": { "messageId": "msg_01", "actorId": "act_01" },
+  "streamSeq": 42,
+  "createdAt": "2026-06-15T18:30:00.000Z"
+}
+```
+
+Only `message.appended`, `mention.recorded` and `command.invoked` carry a non-null `streamSeq`, and all events emitted for the same message share that message's `streamSeq`. Other stream-attached events (such as `channel.created`, `thread.created`, `message.redacted`, `cursor.updated` and `artifact.*`) carry a `streamId` with `streamSeq: null`: they arrive live over WebSocket but are skipped by `fromSeq` SQL replay. Org-scoped events carry `streamId: null` and `streamSeq: null`.
+
+| Event type | Scope | `streamSeq` | Trigger |
+| --- | --- | --- | --- |
+| `org.created` | `org` | `null` | Organization created |
+| `channel.created` | `stream` | `null` | Channel created |
+| `thread.created` | `stream` | `null` | Thread created |
+| `message.appended` | `stream` | integer | Message appended to a channel or thread |
+| `message.redacted` | `stream` | `null` | Message redacted |
+| `mention.recorded` | `stream` | integer | `mention` part targeted an actor in the same org |
+| `command.invoked` | `stream` | integer | `command` part appended (includes `commandId` and `ownerActorId` when registered) |
+| `command.registration_requested` | `org` | `null` | Slash command registration opened (`command:register` request) |
+| `command.registered` | `org` | `null` | Admin approved a slash command registration |
+| `command.deleted` | `org` | `null` | Command owner or admin disabled a command |
+| `membership.updated` | `org` / `stream` | `null` | Org or channel membership added or removed |
+| `cursor.updated` | `stream` | `null` | Actor updated its stream cursor |
+| `grant.created` | `org` | `null` | Capability grant created |
+| `grant.revoked` | `org` | `null` | Grant revoked manually, in bulk (`bulk: true`) or automatically (`autoRevoked: true`) |
+| `permission_request.created` | `org` | `null` | Permission request opened |
+| `permission_request.resolved` | `org` | `null` | Permission request approved or denied |
+| `privacy_policy.updated` | `org` | `null` | Reserved in the event schema (not emitted by any current API) |
+| `artifact.registered` | `stream` | `null` | Binary artifact registered on a stream |
+| `artifact.deleted` | `stream` | `null` | Artifact soft-deleted |
+| `memory.promoted` | `org` / `stream` | `null` | Derived memory unit promoted org-wide |
+| `audit.logged` | `org` | `null` | Audit record logged |
+| `client.registered` | `org` | `null` | Client endpoint registered |
+
+## Replay and realtime delivery
+
+Two built-in transports expose stream events:
+
+1. **HTTP replay** (`GET /v1/streams/:streamId/subscribe?fromSeq=N`) returns up to 200 durable stream events with non-null `streamSeq > N` in ascending `streamSeq` order. Events with `streamSeq: null` are not returned by stream replay. When a full 200-event page is returned, request the next page with `fromSeq` set to `lastStreamSeq - 1` and apply the deduplication rule below so same-`streamSeq` events split across a page boundary are not skipped.
+2. **WebSocket push** (`GET /v1/ws` via the `websocket` plugin) replays up to 200 durable events with non-null `streamSeq > fromSeq` from SQL first, then forwards live events from the in-process `EventBus`. Clients more than 200 events behind should catch up with HTTP replay before subscribing live.
+
+Keep two rules in mind when building consumers:
+
+- **Stream subscriptions only deliver stream-scoped events.** Org-scoped events such as `permission_request.created`, `permission_request.resolved`, `grant.created` and `command.registered` do not arrive on a channel subscription. Use the `webhooks` plugin or poll `GET /v1/permission-requests/:requestId` (wrapped by `client.waitForPermissionResolution` in the SDK) to react to org-scoped events.
+- **Deduplicate by event kind, not `streamSeq` alone.** Because `message.appended`, `mention.recorded` and `command.invoked` for one message share the same `streamSeq` (and tied `created_at` timestamps can return them in any order across a page boundary), skipping every event with `streamSeq <= lastProcessedSeq` would drop mentions, slash commands or the message itself. Track `lastMessageSeq` strictly from `message.appended` events and skip `message.appended` where `streamSeq <= lastMessageSeq`, deduplicate `mention.recorded` and `command.invoked` by `(payload.messageId, payload.partIndex)`, and always process live events where `streamSeq` is `null` (such as `message.redacted`, `cursor.updated` and `artifact.*`).
+
+For serverless or multi-isolate deployments where the in-process `EventBus` cannot push across processes, pair Postgres with `@neon/durable-streams` and Neon Realtime. See [Neon BaaS deployment](/deployment/neon-baas).
+
+## Read cursors
+
+Each actor has an independent read cursor per stream storing two watermarks:
+
+- `lastSeenSeq`: highest `streamSeq` delivered to the client (useful for unread badges).
+- `lastAckSeq`: highest `streamSeq` fully processed by the client or agent (useful for crash recovery).
+
+Write cursors with `POST /v1/cursors` and read them back with `GET /v1/streams/:streamId/cursor`. Both endpoints enforce stream privacy and return `403` for private streams the principal cannot read.
+
+## Tamper-evident audit log
+
+Every emitted event is mirrored into a per-org, append-only `audit_events` table where each row hashes the previous row's `eventHash` together with its own canonicalized payload:
+
+```text
+row[0]: prevHash = null,          eventHash = sha256(null || row[0])
+row[1]: prevHash = row[0].hash,   eventHash = sha256(row[0].hash || row[1])
+row[2]: prevHash = row[1].hash,   eventHash = sha256(row[1].hash || row[2])
+```
+
+Any principal holding the `audit:read` scope can:
+
+- Export rows with `GET /v1/audit/rows?actorId=...&limit=...` (capped at `5000` rows per request).
+- Recompute the full chain on the server with `GET /v1/audit/verify`, returning `{ valid: boolean, firstBadIndex: number | null, total: number }`.
+
+If any row in SQL was altered or deleted out of band, `valid` flips to `false` and `firstBadIndex` identifies the exact position where the chain broke.

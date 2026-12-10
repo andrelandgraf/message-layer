@@ -12,6 +12,7 @@ secrets.json
 node_modules
 dist
 coverage
+.blume/
 *.log
 
 # Fallow static analysis cache.

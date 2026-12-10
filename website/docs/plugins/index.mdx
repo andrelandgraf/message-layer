@@ -1,0 +1,82 @@
+---
+title: Plugin system
+description: Extend message-layer with custom HTTP routes, SQL schema migrations, fetch middleware, domain event subscribers and built-in plugins.
+sidebar:
+  label: Overview
+---
+
+Plugins add routes, middleware, derived tables and event consumers without expanding the core service. You can register plugins in three ways:
+
+1. **Programmatically** by importing plugin factories and passing them in `startServer({ config: { ...defaultServerConfig(), plugins: [...] } })`.
+2. **By name** via the `PLUGINS` environment variable (`PLUGINS=request-logging,websocket,webhooks`).
+3. **As JSON descriptors** in `MESSAGE_LAYER_CONFIG` (`{"plugins":[{"name":"health-meta","options":{"version":"1.0.0"}}]}`).
+
+## Plugin lifecycle
+
+A plugin implements `ServerPlugin`:
+
+```typescript
+type ServerPlugin = {
+  readonly name: string;
+  readonly schemaSql?: PluginSchemaDef | readonly PluginSchemaDef[];
+  readonly setup?: (ctx: PluginRuntimeContext) => void | Promise<void>;
+  readonly registerRoutes?: (ctx: PluginRuntimeContext) => void | Promise<void>;
+  readonly onEvent?: (event: DomainEvent, ctx: PluginRuntimeContext) => void | Promise<void>;
+  readonly onServerBound?: (server: HttpServer) => void | Promise<void>;
+  readonly dispose?: () => void | Promise<void>;
+};
+```
+
+At startup, `message-layer` executes hooks in declaration order:
+
+1. `schemaSql` statements apply plugin-owned tables against the active `SqlDatabase`.
+2. `onEvent` handlers subscribe to `ctx.bus`.
+3. `setup(ctx)` runs (subscribe manually, attach `ctx.wrapFetch` middleware or initialize internal state).
+4. `registerRoutes(ctx)` mounts additional HTTP routes on `ctx.app`.
+5. `onServerBound(server)` runs after Node's `http.Server` binds a port (used by WebSocket and upgrade-level auth plugins).
+6. `dispose()` runs on `server.close()`.
+
+### `PluginRuntimeContext`
+
+| Field | Type | Purpose |
+| --- | --- | --- |
+| `app` | `MessageLayerHttpApp` | Effect HTTP application where plugins register routes |
+| `db` | `SqlDatabase` | SQL database handle for plugin-owned tables |
+| `service` | `MessageLayerService` | Core service (use this for privacy checks and audited core transitions) |
+| `bus` | `EventBus` | Shared in-process domain event bus |
+| `config` | `ServerConfig` | Resolved server configuration |
+| `logger` | `(message: string) => void` | Server logger |
+| `env` | `NodeJS.ProcessEnv` | Startup environment variables |
+| `wrapFetch` | `(wrapper: FetchWrapper) => void` | Inject HTTP middleware around `app.fetch` (applied in declaration order) |
+
+## Writing a custom plugin
+
+```typescript
+import type { ServerPlugin } from "message-layer";
+
+export function metricsPlugin(): ServerPlugin {
+  let appendedCount = 0;
+
+  return {
+    name: "metrics",
+    onEvent(event) {
+      if (event.type === "message.appended") {
+        appendedCount += 1;
+      }
+    },
+    registerRoutes(ctx) {
+      ctx.app.get("/metrics/messages", (c) => c.json({ appendedCount }));
+    },
+  };
+}
+```
+
+Pass `metricsPlugin()` inside `startServer({ config: { ...defaultServerConfig(), plugins: [metricsPlugin()] } })`. Plugins must never mutate core SQL tables directly; delegate read privacy to `ctx.service.assertCanReadStream` so private channels stay isolated.
+
+## Built-in plugin catalog
+
+| Category | Page | Plugins |
+| --- | --- | --- |
+| Auth, realtime and ops | [Auth and ops](/plugins/auth-and-ops) | `api-key-header-auth`, `principal-token-auth`, `websocket`, `request-logging`, `health-meta`, `event-logger` |
+| Derived knowledge | [Memory and search](/plugins/memory-and-search) | `memory`, `search` |
+| Streaming and bridges | [Streams and integrations](/plugins/streams-and-integrations) | `durable-streams`, `durable-streams-storage`, `neon-durable-streams`, `webhooks`, `telegram-bridge`, Generative UI |

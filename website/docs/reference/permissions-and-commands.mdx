@@ -1,0 +1,208 @@
+---
+title: Permissions and slash commands
+description: HTTP reference for creating and revoking capability grants, resolving permission requests and managing the slash command registry.
+---
+
+## Grants
+
+### `POST /v1/grants`
+
+Creates a capability grant for an actor. Requires `grant:create`.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `actorId` | `string` | yes | Grantee actor ID |
+| `resourceType` | `string` | yes | Resource kind (`org`, `channel`, `thread` or custom) |
+| `resourceId` | `string \| null` | no | Specific resource ID or `null` for any resource of `resourceType` |
+| `capability` | `string` | yes | Capability name (for example `message:append`, `tool:execute:bash`) |
+| `expiresAt` | `string \| null` | no | ISO-8601 UTC expiry timestamp |
+| `maxUses` | `integer \| null` | no | Maximum consumptions before auto-revocation |
+| `constraints` | `object` | no | Arbitrary JSON constraints |
+
+**Response `200`**
+
+```json
+{ "grantId": "grt_01" }
+```
+
+### `POST /v1/grants/:grantId/revoke`
+
+Revokes an active grant. Requires `grant:create`.
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+### `GET /v1/grants/check`
+
+Checks whether an actor currently holds an active, unexhausted grant for a capability (ignoring resource ID scoping). Inspecting another actor requires `grant:create`.
+
+**Query parameters**
+
+| Param | Type | Required | Description |
+| --- | --- | --- | --- |
+| `capability` | `string` | yes | Capability name to check |
+| `actorId` | `string` | no | Defaults to the requesting principal's `actorId` |
+
+**Response `200`**
+
+```json
+{ "hasGrant": true }
+```
+
+## Permission requests
+
+### `POST /v1/permission-requests`
+
+Opens a new permission request.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `action` | `string` | yes | Requested capability |
+| `resourceType` | `string` | yes | Target resource kind |
+| `resourceId` | `string \| null` | no | Target resource ID or `null` |
+| `context` | `object` | no | Structured purpose-aware context shown to reviewers |
+
+**Response `200`**
+
+```json
+{ "requestId": "req_01" }
+```
+
+### `GET /v1/permission-requests`
+
+Lists open permission requests. Non-admins see only their own requests; filtering for another `actorId` requires `grant:create`.
+
+**Query parameters**
+
+| Param | Type | Required | Description |
+| --- | --- | --- | --- |
+| `actorId` | `string` | no | Filter to requests opened by one actor |
+
+**Response `200`**
+
+```json
+{
+  "requests": [
+    {
+      "requestId": "req_01",
+      "actorId": "act_02",
+      "action": "message:append",
+      "resourceType": "channel",
+      "resourceId": "chn_01",
+      "context": { "kind": "message.append", "streamId": "chn_01", "partCount": 1 },
+      "createdAt": "2026-06-15T18:06:00.000Z"
+    }
+  ]
+}
+```
+
+### `GET /v1/permission-requests/:requestId`
+
+Reads a single permission request including its resolved status and issued `grantId`. Accessible to the requester or principals with `grant:create`.
+
+**Response `200`**
+
+```json
+{
+  "request": {
+    "requestId": "req_01",
+    "actorId": "act_02",
+    "action": "message:append",
+    "resourceType": "channel",
+    "resourceId": "chn_01",
+    "status": "approved",
+    "context": {},
+    "createdAt": "2026-06-15T18:06:00.000Z",
+    "resolvedAt": "2026-06-15T18:07:00.000Z",
+    "grantId": "grt_01"
+  }
+}
+```
+
+### `POST /v1/permission-requests/:requestId/resolve`
+
+Approves or denies an open request. Requires `grant:create`. Resolving an already resolved request returns `400 VALIDATION`.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `approve` | `boolean` | yes | `true` to approve and issue a grant, `false` to deny |
+| `notes` | `string` | no | Reviewer notes |
+| `expiresAt` | `string \| null` | no | Optional ISO-8601 expiry on the issued grant |
+| `maxUses` | `integer \| null` | no | Optional usage cap on the issued grant (`1` for approve once) |
+
+**Response `200`**
+
+```json
+{ "ok": true, "status": "approved", "grantId": "grt_01", "commandId": null }
+```
+
+## Slash command registry
+
+### `POST /v1/commands`
+
+Registers a slash command in `pending` state and opens a `command:register` permission request.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Command name (letters, digits, hyphens and underscores) |
+| `description` | `string` | no | Description shown in the approval inbox |
+| `argsSchema` | `object` | no | Optional JSON Schema hint for command arguments |
+| `channelId` | `string` | no | Scope registration to one channel instead of the full org |
+
+**Response `201`**
+
+```json
+{ "commandId": "cmd_01", "requestId": "req_02" }
+```
+
+### `GET /v1/commands`
+
+Lists active slash commands visible to the principal's org.
+
+**Query parameters**
+
+| Param | Type | Required | Description |
+| --- | --- | --- | --- |
+| `channelId` | `string` | no | Include commands scoped to this channel alongside org-wide commands |
+
+**Response `200`**
+
+```json
+{
+  "commands": [
+    {
+      "id": "cmd_01",
+      "orgId": "org_01",
+      "channelId": null,
+      "name": "deploy",
+      "ownerActorId": "act_02",
+      "description": "Deploy a commit to staging",
+      "argsSchema": {},
+      "status": "active",
+      "permissionRequestId": "req_02",
+      "createdAt": "2026-06-15T18:08:00.000Z"
+    }
+  ]
+}
+```
+
+### `DELETE /v1/commands/:commandId`
+
+Disables a registered command so it no longer resolves or appears in `GET /v1/commands`. Allowed for the owning actor, an admin with `grant:create`, or a principal with `channel:admin` for channel-scoped commands.
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```

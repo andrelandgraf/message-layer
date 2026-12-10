@@ -1,0 +1,115 @@
+---
+title: Realtime and plugin methods
+description: Subscribe to stream events over WebSocket in Node.js and call memory, search and webhook plugin endpoints from the SDK.
+---
+
+`MessageLayerClient` includes typed helpers for the built-in WebSocket, memory, search and webhook plugins.
+
+## WebSocket subscriptions
+
+### `subscribe(streamId, options)`
+
+Opens a WebSocket connection to `/v1/ws`, replays up to 200 missed events with non-null `streamSeq > fromSeq` and pushes live events as they arrive. If a client is more than 200 events behind, catch up with `client.listStreamEvents` first. Requires the `websocket` plugin on the server.
+
+```typescript
+const handle = client.subscribe(channelId, {
+  streamType: "channel",
+  fromSeq: lastKnownSeq,
+  onEvent: (event) => {
+    if (event.type === "message.appended") {
+      console.log("New message:", event.streamSeq, event.payload);
+    }
+  },
+  onError: (err) => console.error(err),
+  onClose: () => console.log("Socket closed"),
+});
+
+// Clean up when shutting down
+handle.close();
+```
+
+`client.subscribe` passes `principal` and `apiKey` as query parameters on `/v1/ws`. Because `api-key-header-auth` checks only the HTTP upgrade header (`x-api-key`), `client.subscribe` is rejected by servers gated with `api-key-header-auth` alone. For gated WebSocket upgrades, connect directly with `ws` and send the `x-api-key` header, or enable `principal-token-auth` on the server and connect to `/v1/ws?token=<jwt>` (as `SubscribeOptions` has no `token` field).
+
+## Memory (`memory` plugin)
+
+All five methods require the `memory` plugin on the server.
+
+| Method | Signature | Purpose |
+| --- | --- | --- |
+| `listMemory` | `(streamId: string) => Promise<MemoryUnit[]>` | List derived memory units bound to a readable stream |
+| `listPromotedMemory` | `() => Promise<MemoryUnit[]>` | List org-wide promoted memory units |
+| `searchMemory` | `(query: string, options?: { streamId?: string; limit?: number }) => Promise<{ query: string; hits: MemoryHit[] }>` | Lexical search across readable and promoted memory |
+| `getMemory` | `(memoryId: string) => Promise<MemoryUnit>` | Fetch one memory unit with provenance and keywords |
+| `promoteMemory` | `(memoryId: string, summary?: string) => Promise<MemoryUnit>` | Promote a memory unit org-wide (requires `memory:promote`) |
+
+```typescript
+const { hits } = await client.searchMemory("Postgres failover", { limit: 10 });
+if (hits[0]) {
+  await admin.promoteMemory(hits[0].unit.id, "Shared runbook note");
+}
+```
+
+## Search (`search` plugin)
+
+Both methods require the `search` plugin on the server. When `memory` is also enabled, memory units are indexed automatically.
+
+```typescript
+const results = await client.search("deploy", {
+  entityTypes: ["message", "channel", "memory"],
+  limit: 20,
+});
+
+const suggest = await client.searchSuggest("dep", { limit: 8 });
+```
+
+`entityTypes` accepts any combination of `"actor"`, `"channel"`, `"thread"`, `"message"` and `"memory"`. Pass `actorType` (`"human" | "agent" | "app"`) to narrow actor matches or `streamId` to restrict stream-scoped hits.
+
+## Webhooks (`webhooks` plugin)
+
+### Subscription management
+
+```typescript
+const { subscriptionId } = await client.createWebhookSubscription({
+  endpoint: "https://hooks.example.com/message-layer",
+  eventTypes: ["message.appended", "permission_request.created"],
+  streamId: channelId, // omit for org-wide events
+  secret: process.env.WEBHOOK_SECRET,
+});
+
+const subs = await client.listWebhookSubscriptions();
+await client.setWebhookSubscriptionEnabled(subscriptionId, false);
+```
+
+### Verifying inbound webhook deliveries
+
+`message-layer/sdk` exports two pure helpers for webhook receivers:
+
+```typescript
+import {
+  parseWebhookDeliveryEnvelope,
+  verifyWebhookSignature,
+} from "message-layer/sdk";
+
+export async function handleWebhook(request: Request): Promise<Response> {
+  const rawBody = await request.text();
+  const signature = request.headers.get("x-message-layer-signature") ?? "";
+
+  const valid = verifyWebhookSignature({
+    rawBody,
+    signature,
+    secret: process.env.WEBHOOK_SECRET!,
+  });
+
+  if (!valid) {
+    return new Response("Invalid signature", { status: 401 });
+  }
+
+  const envelope = parseWebhookDeliveryEnvelope(rawBody);
+  if (!envelope) {
+    return new Response("Malformed envelope", { status: 400 });
+  }
+
+  console.log(envelope.deliveryId, envelope.event.type);
+  return new Response("ok");
+}
+```

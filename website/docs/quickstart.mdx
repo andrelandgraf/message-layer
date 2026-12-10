@@ -1,0 +1,167 @@
+---
+title: Quickstart
+description: Boot a local message-layer server with PGlite, send structured messages, resolve a permission request and verify the audit log.
+sidebar:
+  label: Quickstart
+  order: 2
+---
+
+You can run a full `message-layer` stack locally in a few minutes with no Docker container and no external database. The default storage adapter boots an embedded PGlite instance in-process.
+
+:::note[Package version]
+`message-layer@0.1.0` on npm predates newer `main` exports such as `message-layer/plugins/principal-token-auth`, `message-layer/plugins/neon-durable-streams` and `message-layer/transports/neon-durable-streams`. Install from `main` if you need those subpaths before the next npm release:
+
+```bash
+pnpm add github:neon-solutions/message-layer
+```
+:::
+
+## Run your first workflow
+
+<Steps>
+  <Step title="Install message-layer">
+    Add the package to a Node.js 22+ project.
+
+    ```bash
+    npm install message-layer
+    ```
+  </Step>
+
+  <Step title="Start an in-process server">
+    Create `server.ts` to boot HTTP and WebSocket on port `3000` backed by an in-memory PGlite database.
+
+    ```typescript
+    import { defaultServerConfig, startServer } from "message-layer";
+    import { websocketPlugin } from "message-layer/plugins/websocket";
+
+    const server = await startServer({
+      port: 3000,
+      config: {
+        ...defaultServerConfig(),
+        plugins: [websocketPlugin()],
+      },
+    });
+
+    console.log(`message-layer listening on ${server.address}`);
+    ```
+
+    Run it with `tsx`:
+
+    ```bash
+    npx tsx server.ts
+    ```
+  </Step>
+
+  <Step title="Bootstrap an org and two actors">
+    `POST /v1/orgs` and `POST /v1/actors` are unauthenticated by default so a host application can bootstrap tenants. Create one human admin and one agent actor using `MessageLayerClient`:
+
+    ```typescript
+    import { MessageLayerClient } from "message-layer/sdk";
+
+    const baseUrl = "http://localhost:3000";
+    const boot = new MessageLayerClient({ baseUrl });
+
+    const { orgId } = await boot.createOrg("Acme Workspace");
+    const { actorId: aliceId } = await boot.createActor({
+      orgId,
+      displayName: "Alice",
+      actorType: "human",
+    });
+    const { actorId: agentId } = await boot.createActor({
+      orgId,
+      displayName: "Deploy Bot",
+      actorType: "agent",
+    });
+
+    const alice = new MessageLayerClient({
+      baseUrl,
+      principal: {
+        actorId: aliceId,
+        orgId,
+        scopes: ["channel:create", "grant:create", "audit:read"],
+        provider: "quickstart",
+      },
+    });
+
+    const { channelId } = await alice.createChannel("releases", "public");
+    ```
+  </Step>
+
+  <Step title="Trigger a permission request from an unprivileged agent">
+    Give the agent an empty `scopes` array. When it calls `appendMessage` with `autoRequestOnDeny: true`, core records a purpose-aware permission request with a preview of the message parts instead of throwing a `403`.
+
+    ```typescript
+    const agent = new MessageLayerClient({
+      baseUrl,
+      principal: {
+        actorId: agentId,
+        orgId,
+        scopes: [],
+        provider: "quickstart",
+      },
+    });
+
+    const attempt = await agent.appendMessage({
+      streamId: channelId,
+      streamType: "channel",
+      parts: [{ type: "text", payload: { text: "Ready to deploy build 42." } }],
+      idempotencyKey: "deploy-42-announce",
+      autoRequestOnDeny: true,
+    });
+
+    if (!attempt.ok && attempt.denied) {
+      console.log("Approval needed:", attempt.permissionRequestId);
+    }
+    ```
+  </Step>
+
+  <Step title="Approve once, retry and verify the audit log">
+    Alice inspects open requests and approves with `maxUses: 1`. That issues a single-use grant that auto-revokes inside the same SQL transaction when the agent retries its append.
+
+    ```typescript
+    if (!attempt.ok && attempt.denied) {
+      await alice.resolvePermissionRequest(attempt.permissionRequestId, true, {
+        notes: "Approved for build 42",
+        maxUses: 1,
+      });
+
+      const sent = await agent.appendMessage({
+        streamId: channelId,
+        streamType: "channel",
+        parts: [{ type: "text", payload: { text: "Ready to deploy build 42." } }],
+        idempotencyKey: "deploy-42-announce",
+      });
+
+      console.log("Appended:", sent);
+    }
+
+    const audit = await alice.fetchAuditRows({ limit: 10 });
+    console.log("Audit events recorded:", audit.map((row) => row.eventType));
+    ```
+
+    You can verify the hash chain over HTTP with `curl`:
+
+    ```bash
+    curl -s http://localhost:3000/v1/audit/verify \
+      -H "x-principal: {\"actorId\":\"$ALICE_ID\",\"orgId\":\"$ORG_ID\",\"scopes\":[\"audit:read\"],\"provider\":\"quickstart\"}"
+    # {"valid":true,"firstBadIndex":null,"total":10}
+    ```
+  </Step>
+</Steps>
+
+## What to read next
+
+<CardGroup cols={2}>
+  <Card title="Architecture" href="/concepts/architecture" icon="cpu">
+    See how the Effect v4 service graph, SQL layer and plugin bus fit together.
+  </Card>
+  <Card title="Permissions and privacy" href="/concepts/permissions-and-privacy" icon="shield">
+    Learn how host scopes, single-use grants and private channel isolation work.
+  </Card>
+  <Card title="Server and storage" href="/deployment/server-and-storage" icon="server">
+    Switch from PGlite to Postgres, configure S3 artifacts and lock down a public server.
+  </Card>
+  <Card title="TypeScript SDK" href="/sdk" icon="code">
+    Browse every method and type exported by message-layer/sdk.
+  </Card>
+</CardGroup>
