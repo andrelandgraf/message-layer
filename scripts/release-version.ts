@@ -3,7 +3,7 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
-export interface Semver {
+interface Semver {
   readonly major: number;
   readonly minor: number;
   readonly patch: number;
@@ -14,20 +14,24 @@ export interface NpmPackument {
   readonly time?: Readonly<Record<string, string | undefined>>;
 }
 
-export interface ReleasePlanInput {
+interface ReleasePlanInput {
   readonly packageVersion: string;
   readonly headSha: string;
   readonly originMainSha: string;
   readonly packument: NpmPackument | null;
   readonly gitTags: readonly string[];
-  readonly headTags: readonly string[];
 }
 
-export interface ReleasePlan {
-  readonly action: "publish" | "ensure-release";
-  readonly version: string;
-  readonly tag: string;
-}
+type ReleasePlan =
+  | {
+      readonly action: "publish" | "ensure-release";
+      readonly version: string;
+      readonly tag: string;
+    }
+  | {
+      readonly action: "skip";
+      readonly reason: string;
+    };
 
 const STRICT_SEMVER_RE = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/u;
 
@@ -44,7 +48,7 @@ export function parseSemver(input: string): Semver | null {
   };
 }
 
-export function formatSemver(version: Semver): string {
+function formatSemver(version: Semver): string {
   return `${version.major}.${version.minor}.${version.patch}`;
 }
 
@@ -58,7 +62,7 @@ export function compareSemver(a: Semver, b: Semver): number {
   return a.patch - b.patch;
 }
 
-export function highestSemver(candidates: readonly string[]): Semver | null {
+function highestSemver(candidates: readonly string[]): Semver | null {
   let highest: Semver | null = null;
   for (const candidate of candidates) {
     const parsed = parseSemver(candidate);
@@ -72,7 +76,7 @@ export function highestSemver(candidates: readonly string[]): Semver | null {
   return highest;
 }
 
-export function extractKnownVersions(
+function extractKnownVersions(
   packument: NpmPackument | null,
   gitTags: readonly string[],
 ): string[] {
@@ -91,7 +95,6 @@ export function extractKnownVersions(
 export function findPublishedVersionForCommit(
   packument: NpmPackument | null,
   headSha: string,
-  headTags: readonly string[],
 ): string | null {
   const versions = packument?.versions;
   if (!versions) {
@@ -102,17 +105,6 @@ export function findPublishedVersionForCommit(
   for (const [version, metadata] of Object.entries(versions)) {
     if (metadata?.gitHead === headSha && parseSemver(version) !== null) {
       matches.push(version);
-    }
-  }
-
-  for (const tag of headTags) {
-    const parsed = parseSemver(tag);
-    if (!parsed) {
-      continue;
-    }
-    const normalized = formatSemver(parsed);
-    if (Object.hasOwn(versions, normalized)) {
-      matches.push(normalized);
     }
   }
 
@@ -143,20 +135,14 @@ export function computeNextVersion(
 }
 
 export function resolveReleasePlan(input: ReleasePlanInput): ReleasePlan {
-  if (!input.headSha || !input.originMainSha) {
-    throw new Error("Both headSha and originMainSha are required");
-  }
   if (input.headSha !== input.originMainSha) {
-    throw new Error(
-      `Refusing to release stale commit ${input.headSha}; origin/main is at ${input.originMainSha}. Re-run on the latest main commit instead.`,
-    );
+    return {
+      action: "skip",
+      reason: `Skipping superseded commit ${input.headSha}; origin/main is at ${input.originMainSha}.`,
+    };
   }
 
-  const existingVersion = findPublishedVersionForCommit(
-    input.packument,
-    input.headSha,
-    input.headTags,
-  );
+  const existingVersion = findPublishedVersionForCommit(input.packument, input.headSha);
   if (existingVersion !== null) {
     return {
       action: "ensure-release",
@@ -171,6 +157,55 @@ export function resolveReleasePlan(input: ReleasePlanInput): ReleasePlan {
     version: nextVersion,
     tag: `v${nextVersion}`,
   };
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parsePackument(value: unknown, url: string): NpmPackument {
+  if (!isRecord(value)) {
+    throw new Error(`Invalid npm metadata payload from ${url}`);
+  }
+
+  let versions: Record<string, { readonly gitHead?: string }> | undefined;
+  if (isRecord(value["versions"])) {
+    versions = {};
+    for (const [version, entry] of Object.entries(value["versions"])) {
+      if (isRecord(entry)) {
+        const gitHead = entry["gitHead"];
+        versions[version] = typeof gitHead === "string" ? { gitHead } : {};
+      }
+    }
+  }
+
+  let time: Record<string, string> | undefined;
+  if (isRecord(value["time"])) {
+    time = {};
+    for (const [key, entry] of Object.entries(value["time"])) {
+      if (typeof entry === "string") {
+        time[key] = entry;
+      }
+    }
+  }
+
+  return { versions, time };
+}
+
+function readPackageManifest(pkgPath: string): { readonly name: string; readonly version: string } {
+  const parsed: unknown = JSON.parse(readFileSync(pkgPath, "utf8"));
+  if (!isRecord(parsed)) {
+    throw new Error("package.json must be a JSON object");
+  }
+  const name = parsed["name"];
+  const version = parsed["version"];
+  if (typeof name !== "string" || name.length === 0) {
+    throw new Error("package.json is missing a valid name");
+  }
+  if (typeof version !== "string" || version.length === 0) {
+    throw new Error("package.json is missing a valid version");
+  }
+  return { name, version };
 }
 
 function runGit(args: readonly string[]): string {
@@ -194,32 +229,14 @@ async function fetchPackument(packageName: string, registryUrl: string): Promise
     throw new Error(`Failed to fetch npm metadata from ${url}: HTTP ${response.status} ${response.statusText}`);
   }
 
-  const data: unknown = await response.json();
-  if (typeof data !== "object" || data === null) {
-    throw new Error(`Invalid npm metadata payload from ${url}`);
-  }
-  return data as NpmPackument;
+  return parsePackument(await response.json(), url);
 }
 
 async function main(): Promise<void> {
-  const args = new Set(process.argv.slice(2));
-  const allowNonMain = args.has("--allow-non-main");
-
-  const pkgPath = resolve(process.cwd(), "package.json");
-  const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { name?: string; version?: string };
-  if (typeof pkg.name !== "string" || pkg.name.length === 0) {
-    throw new Error("package.json is missing a valid name");
-  }
-  if (typeof pkg.version !== "string" || pkg.version.length === 0) {
-    throw new Error("package.json is missing a valid version");
-  }
-
+  const pkg = readPackageManifest(resolve(process.cwd(), "package.json"));
   const headSha = runGit(["rev-parse", "HEAD"]);
-  const originMainSha = allowNonMain ? headSha : runGit(["rev-parse", "refs/remotes/origin/main"]);
+  const originMainSha = runGit(["rev-parse", "refs/remotes/origin/main"]);
   const gitTags = runGit(["tag", "-l", "v*"])
-    .split("\n")
-    .filter((tag) => tag.length > 0);
-  const headTags = runGit(["tag", "--points-at", "HEAD", "v*"])
     .split("\n")
     .filter((tag) => tag.length > 0);
 
@@ -232,16 +249,15 @@ async function main(): Promise<void> {
     originMainSha,
     packument,
     gitTags,
-    headTags,
   });
 
   const githubOutput = process.env.GITHUB_OUTPUT;
   if (githubOutput) {
-    appendFileSync(
-      githubOutput,
-      `action=${plan.action}\nversion=${plan.version}\ntag=${plan.tag}\n`,
-      "utf8",
-    );
+    const lines =
+      plan.action === "skip"
+        ? `action=skip\nreason=${plan.reason}\n`
+        : `action=${plan.action}\nversion=${plan.version}\ntag=${plan.tag}\n`;
+    appendFileSync(githubOutput, lines, "utf8");
   }
 
   process.stdout.write(`${JSON.stringify(plan)}\n`);

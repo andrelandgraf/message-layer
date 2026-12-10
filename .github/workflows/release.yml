@@ -46,26 +46,18 @@ jobs:
           cache: "pnpm"
           cache-dependency-path: "pnpm-lock.yaml"
 
-      - name: Verify npm supports OIDC trusted publishing
-        run: |
-          set -euo pipefail
-          npm_version="$(npm --version)"
-          echo "Using npm ${npm_version}"
-          node -e '
-            const [major, minor, patch] = process.argv[1].split(".").map(Number);
-            const ok = major > 11 || (major === 11 && (minor > 5 || (minor === 5 && patch >= 1)));
-            if (!ok) {
-              console.error("npm >= 11.5.1 is required for OIDC trusted publishing, got " + process.argv[1]);
-              process.exit(1);
-            }
-          ' "$npm_version"
-
       - name: Install dependencies
         run: pnpm install --frozen-lockfile --ignore-scripts
 
       - name: Resolve next release version
         id: plan
         run: node scripts/release-version.ts
+
+      - name: Note skipped superseded commit
+        if: steps.plan.outputs.action == 'skip'
+        env:
+          SKIP_REASON: ${{ steps.plan.outputs.reason }}
+        run: echo "::notice::${SKIP_REASON}"
 
       - name: Publish package to npm with provenance
         if: steps.plan.outputs.action == 'publish'
@@ -77,6 +69,7 @@ jobs:
           npm publish --provenance --access public
 
       - name: Create GitHub Release
+        if: steps.plan.outputs.action == 'publish' || steps.plan.outputs.action == 'ensure-release'
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ steps.plan.outputs.tag }}

@@ -96,33 +96,25 @@ describe("release-version", () => {
           "0.2.0": { gitHead: "bbb" },
         },
       };
-      expect(findPublishedVersionForCommit(packument, "bbb", [])).toBe("0.2.0");
-      expect(findPublishedVersionForCommit(packument, "ccc", [])).toBeNull();
-    });
-
-    it("falls back to matching a tag pointing at HEAD when that version exists on npm", () => {
-      const packument: NpmPackument = {
-        versions: {
-          "0.2.0": {},
-        },
-      };
-      expect(findPublishedVersionForCommit(packument, "bbb", ["v0.2.0"])).toBe("0.2.0");
-      expect(findPublishedVersionForCommit(packument, "bbb", ["v0.2.1"])).toBeNull();
+      expect(findPublishedVersionForCommit(packument, "bbb")).toBe("0.2.0");
+      expect(findPublishedVersionForCommit(packument, "ccc")).toBeNull();
     });
   });
 
   describe("resolveReleasePlan", () => {
-    it("refuses to publish a stale commit when HEAD does not match origin/main", () => {
-      expect(() =>
+    it("skips a superseded commit when HEAD does not match origin/main", () => {
+      expect(
         resolveReleasePlan({
           packageVersion: "0.2.0",
           headSha: "old-sha",
           originMainSha: "new-sha",
           packument: { versions: { "0.2.0": { gitHead: "new-sha" } } },
           gitTags: ["v0.2.0"],
-          headTags: [],
         }),
-      ).toThrow("Refusing to release stale commit old-sha; origin/main is at new-sha");
+      ).toEqual({
+        action: "skip",
+        reason: "Skipping superseded commit old-sha; origin/main is at new-sha.",
+      });
     });
 
     it("returns ensure-release when HEAD is already published on npm", () => {
@@ -138,7 +130,6 @@ describe("release-version", () => {
             },
           },
           gitTags: [],
-          headTags: [],
         }),
       ).toEqual({
         action: "ensure-release",
@@ -160,7 +151,6 @@ describe("release-version", () => {
             },
           },
           gitTags: ["v0.2.0"],
-          headTags: [],
         }),
       ).toEqual({
         action: "publish",
