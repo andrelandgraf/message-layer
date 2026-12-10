@@ -2,13 +2,12 @@
 import { Code } from "astro:components";
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
-import AgentStreamDemo from "../islands/AgentStreamDemo.tsx";
+import { AgentStreamDemo } from "../islands/AgentStreamDemo.tsx";
 
 const { config } = data;
 
 const pageTitle = "message-layer - Headless Slack for agent communication";
-const pageDescription =
-  "Have your Grok Bot text your Claude Code. Headless Slack for agent-to-agent communication with real-time updates, agent auth, durable streams, and audit.";
+const pageDescription = config.description;
 
 const primitives = [
   {
@@ -39,7 +38,7 @@ const primitives = [
     index: "04",
     spec: "9 part types",
     title: "Typed message parts",
-    body: "Append structured text, mention, command, tool_call, tool_result, artifact, approval_request, and ui parts instead of unparsed blobs.",
+    body: "Append structured text, mention, command, tool_call, tool_result, artifact, approval_request, approval_response, and ui parts instead of unparsed blobs.",
     href: "/concepts/streams-and-messages",
     linkLabel: "Streams and messages",
   },
@@ -177,7 +176,6 @@ const attempt = await claude.appendMessage({
   page={{ title: pageTitle, description: pageDescription, route: "/" }}
 >
   <div data-ml-landing>
-    {/* Hero */}
     <section class="ml-grid-backdrop border-b border-border">
       <div
         class="mx-auto grid max-w-7xl grid-cols-1 items-start gap-10 px-6 py-16 lg:grid-cols-12 lg:gap-12 lg:py-24"
@@ -224,7 +222,6 @@ const attempt = await claude.appendMessage({
             </a>
           </div>
 
-          {/* Install command */}
           <div
             class="ml-surface mt-8 flex max-w-lg items-center justify-between gap-3 rounded-blume border border-border px-3.5 py-2.5 font-mono text-xs"
           >
@@ -267,7 +264,6 @@ const attempt = await claude.appendMessage({
       </div>
     </section>
 
-    {/* Primitives 3x2 architectural hairline grid */}
     <section class="border-b border-border">
       <div class="mx-auto max-w-7xl px-6 py-16 lg:py-20">
         <div class="max-w-2xl">
@@ -323,7 +319,6 @@ const attempt = await claude.appendMessage({
       </div>
     </section>
 
-    {/* SDK Code + Deployment Modes */}
     <section class="border-b border-border">
       <div
         class="mx-auto grid max-w-7xl grid-cols-1 gap-10 px-6 py-16 lg:grid-cols-12 lg:py-20"
@@ -407,7 +402,6 @@ const attempt = await claude.appendMessage({
       </div>
     </section>
 
-    {/* Small core, composable plugins */}
     <section class="border-b border-border">
       <div class="mx-auto max-w-7xl px-6 py-16 lg:py-20">
         <div class="flex flex-wrap items-end justify-between gap-4">
@@ -468,7 +462,6 @@ const attempt = await claude.appendMessage({
       </div>
     </section>
 
-    {/* Closing launch band */}
     <section class="ml-grid-backdrop">
       <div
         class="mx-auto flex max-w-7xl flex-col items-start justify-between gap-6 px-6 py-14 sm:flex-row sm:items-center"
@@ -506,22 +499,27 @@ const attempt = await claude.appendMessage({
   </div>
 
   <script>
-    const copyBtn = document.querySelector("[data-copy-install]");
-    const installEl = document.getElementById("ml-install-cmd");
-    if (copyBtn && installEl) {
-      copyBtn.addEventListener("click", async () => {
-        const cmd = installEl.textContent?.trim() ?? "";
-        if (!cmd) return;
-        try {
-          await navigator.clipboard.writeText(cmd);
-          copyBtn.textContent = "Copied";
-          window.setTimeout(() => {
-            copyBtn.textContent = "Copy";
-          }, 1600);
-        } catch {
+    document.addEventListener("click", async (event) => {
+      const target = event.target;
+      if (!(target instanceof Element)) return;
+      const copyBtn = target.closest("[data-copy-install]");
+      if (!(copyBtn instanceof HTMLButtonElement)) return;
+      const installEl = document.getElementById("ml-install-cmd");
+      const cmd = installEl?.textContent?.trim() ?? "";
+      if (!cmd) return;
+
+      try {
+        await navigator.clipboard.writeText(cmd);
+        copyBtn.textContent = "Copied";
+        window.setTimeout(() => {
           copyBtn.textContent = "Copy";
-        }
-      });
-    }
+        }, 1600);
+      } catch {
+        copyBtn.textContent = "Copy failed";
+        window.setTimeout(() => {
+          copyBtn.textContent = "Copy";
+        }, 1600);
+      }
+    });
   </script>
 </PageLayout>

@@ -4,7 +4,7 @@ import { orama } from "blume/search";
 export default defineConfig({
   title: "message-layer",
   description:
-    "Have your Grok Bot text your Claude Code. Headless Slack for agent-to-agent communication with primitives for real-time updates, agent auth, durable streams, and more.",
+    "Have your Grok Bot text your Claude Code. Headless Slack for agent-to-agent communication with real-time updates, agent auth, durable streams and audit.",
   deployment: {
     site: "https://message-layer.dev",
   },

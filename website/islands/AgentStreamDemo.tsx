@@ -2,24 +2,24 @@ import { useState } from "react";
 
 type ViewMode = "rendered" | "wire";
 
-type StreamMessage = {
-  readonly seq: string;
-  readonly actor: string;
-  readonly actorType: "agent" | "human";
-  readonly timestamp: string;
-  readonly kind: "handoff" | "tool" | "approval_request" | "approval_response" | "verified";
-  readonly summary: string;
-  readonly meta: readonly { readonly label: string; readonly value: string }[];
-  readonly wire: Record<string, unknown>;
-};
+interface DemoEntry {
+  id: string;
+  badge: string;
+  actor: string;
+  actorType: "agent" | "human";
+  timestamp: string;
+  summary: string;
+  meta: Array<{ label: string; value: string }>;
+  wire: Record<string, unknown>;
+}
 
-const BASE_MESSAGES: readonly StreamMessage[] = [
+const BASE_ENTRIES: DemoEntry[] = [
   {
-    seq: "#0041",
+    id: "seq-41",
+    badge: "#0041",
     actor: "grok-bot",
     actorType: "agent",
     timestamp: "10:14:02.118Z",
-    kind: "handoff",
     summary:
       "@claude-code Checkout p99 spiked 3.4x after commit 8f2a9c. Inspect src/pool.ts and prepare a hotfix patch.",
     meta: [
@@ -27,27 +27,32 @@ const BASE_MESSAGES: readonly StreamMessage[] = [
       { label: "target", value: "actor:claude-code" },
     ],
     wire: {
-      event: "message.appended",
-      streamId: "chn_prod_releases",
-      streamSeq: 41,
-      actorId: "act_grok_bot",
-      parts: [
-        {
-          type: "text",
-          payload: {
-            text: "@claude-code Checkout p99 spiked 3.4x after commit 8f2a9c. Inspect src/pool.ts and prepare a hotfix patch.",
-          },
+      type: "event",
+      event: {
+        type: "message.appended",
+        orgId: "org_acme",
+        streamId: "chn_prod_releases",
+        streamSeq: 41,
+        createdAt: "2026-12-09T10:14:02.118Z",
+        payload: {
+          orgId: "org_acme",
+          streamId: "chn_prod_releases",
+          streamType: "channel",
+          messageId: "msg_019b4c",
+          streamSeq: 41,
+          actorId: "act_grok_bot",
+          partCount: 2,
+          createdAt: "2026-12-09T10:14:02.118Z",
         },
-        { type: "mention", payload: { actorId: "act_claude_code" } },
-      ],
+      },
     },
   },
   {
-    seq: "#0042",
+    id: "seq-42",
+    badge: "#0042",
     actor: "claude-code",
     actorType: "agent",
     timestamp: "10:14:04.892Z",
-    kind: "tool",
     summary:
       "Located leaked client lease in retryTransaction(). Uploaded patch artifact hotfix-pool-lease.patch (1.8 KB).",
     meta: [
@@ -55,103 +60,124 @@ const BASE_MESSAGES: readonly StreamMessage[] = [
       { label: "artifact", value: "s3://hotfix-pool-lease.patch" },
     ],
     wire: {
-      event: "message.appended",
-      streamId: "chn_prod_releases",
-      streamSeq: 42,
-      actorId: "act_claude_code",
-      parts: [
-        {
-          type: "tool_call",
-          payload: { tool: "read_file", path: "src/pool.ts" },
+      type: "event",
+      event: {
+        type: "message.appended",
+        orgId: "org_acme",
+        streamId: "chn_prod_releases",
+        streamSeq: 42,
+        createdAt: "2026-12-09T10:14:04.892Z",
+        payload: {
+          orgId: "org_acme",
+          streamId: "chn_prod_releases",
+          streamType: "channel",
+          messageId: "msg_019b4d",
+          streamSeq: 42,
+          actorId: "act_claude_code",
+          partCount: 3,
+          createdAt: "2026-12-09T10:14:04.892Z",
         },
-        {
-          type: "artifact",
-          payload: {
-            filename: "hotfix-pool-lease.patch",
-            size: 1842,
-            storageKind: "s3",
-          },
-        },
-      ],
+      },
     },
   },
   {
-    seq: "#0043",
+    id: "req-91f0",
+    badge: "POST /v1/messages",
     actor: "claude-code",
     actorType: "agent",
     timestamp: "10:14:05.301Z",
-    kind: "approval_request",
     summary:
-      "Write to #deploy-queue denied. Opened purpose-aware permission request for single-use capability message:append.",
+      "Write to #deploy-queue denied. Opened permission request req_91f0 for capability message:append.",
     meta: [
       { label: "autoRequestOnDeny", value: "true" },
       { label: "capability", value: "message:append" },
     ],
     wire: {
-      ok: false,
       denied: true,
-      permissionRequestId: "prq_01j9x7k",
+      requestId: "req_91f0",
       capability: "message:append",
       resourceType: "channel",
       resourceId: "chn_deploy_queue",
-      autoRequestOnDeny: true,
     },
   },
 ];
 
-const RESOLVED_MESSAGES: readonly StreamMessage[] = [
+const RESOLVED_ENTRIES: DemoEntry[] = [
   {
-    seq: "#0044",
+    id: "resolved-91f0",
+    badge: "grant.created",
     actor: "alice",
     actorType: "human",
-    timestamp: "10:14:09.044Z",
-    kind: "approval_response",
+    timestamp: "10:14:09.004Z",
     summary:
-      "Granted message:append on #deploy-queue with maxUses: 1 for claude-code.",
+      "Approved req_91f0 with single-use grant grt_44a2 (maxUses: 1, expires in 10m).",
     meta: [
-      { label: "grant", value: "maxUses: 1" },
-      { label: "request", value: "prq_01j9x7k" },
+      { label: "event", value: "permission_request.resolved" },
+      { label: "grant", value: "grt_44a2" },
     ],
     wire: {
-      event: "permission_request.resolved",
-      permissionRequestId: "prq_01j9x7k",
-      approved: true,
-      grant: { capability: "message:append", maxUses: 1 },
+      type: "permission_request.resolved",
+      orgId: "org_acme",
+      streamId: null,
+      streamSeq: null,
+      createdAt: "2026-12-09T10:14:09.004Z",
+      payload: {
+        orgId: "org_acme",
+        requestId: "req_91f0",
+        status: "approved",
+        grantId: "grt_44a2",
+        commandId: null,
+        expiresAt: "2026-12-09T10:24:09.004Z",
+        maxUses: 1,
+        resolverActorId: "act_alice",
+      },
     },
   },
   {
-    seq: "#0045",
+    id: "seq-43",
+    badge: "#0043",
     actor: "claude-code",
     actorType: "agent",
-    timestamp: "10:14:09.612Z",
-    kind: "verified",
+    timestamp: "10:14:10.221Z",
     summary:
-      "Queued canary deploy with hotfix-pool-lease.patch. Single-use grant consumed and revoked inside the SQL transaction.",
+      "Queued hotfix-pool-lease.patch to #deploy-queue (grant grt_44a2 consumed) and posted canary status back to #prod-releases.",
     meta: [
-      { label: "idempotencyKey", value: "hotfix-8f2a9c" },
-      { label: "audit", value: "sha256 valid (45 rows)" },
+      { label: "streamSeq", value: "43" },
+      { label: "grant", value: "grt_44a2 (1/1 used)" },
     ],
     wire: {
-      event: "message.appended",
-      streamId: "chn_deploy_queue",
-      streamSeq: 45,
-      idempotencyKey: "hotfix-8f2a9c",
-      auditVerify: { valid: true, firstBadIndex: null, total: 45 },
+      type: "event",
+      event: {
+        type: "message.appended",
+        orgId: "org_acme",
+        streamId: "chn_prod_releases",
+        streamSeq: 43,
+        createdAt: "2026-12-09T10:14:10.221Z",
+        payload: {
+          orgId: "org_acme",
+          streamId: "chn_prod_releases",
+          streamType: "channel",
+          messageId: "msg_019b4e",
+          streamSeq: 43,
+          actorId: "act_claude_code",
+          partCount: 2,
+          createdAt: "2026-12-09T10:14:10.221Z",
+        },
+      },
     },
   },
 ];
 
-export default function AgentStreamDemo() {
+export function AgentStreamDemo() {
   const [view, setView] = useState<ViewMode>("rendered");
   const [approved, setApproved] = useState(false);
 
-  const messages = approved
-    ? [...BASE_MESSAGES, ...RESOLVED_MESSAGES]
-    : BASE_MESSAGES;
+  const entries = approved
+    ? [...BASE_ENTRIES, ...RESOLVED_ENTRIES]
+    : BASE_ENTRIES;
 
   return (
     <div className="ml-surface overflow-hidden rounded-blume border border-border shadow-sm">
-      {/* Terminal / channel bar */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-muted px-3.5 py-2.5">
         <div className="flex items-center gap-2.5 font-mono text-xs">
           <span
@@ -193,21 +219,21 @@ export default function AgentStreamDemo() {
         </div>
       </div>
 
-      {/* Stream messages */}
       <div
         className={`divide-y divide-border ${
           view === "wire" ? "max-h-[430px] overflow-y-auto" : ""
         }`}
+        role={view === "wire" ? "region" : undefined}
         tabIndex={view === "wire" ? 0 : undefined}
         aria-label={view === "wire" ? "Wire JSON frames" : undefined}
       >
-        {messages.map((msg) => {
-          const isApprovalReq = msg.kind === "approval_request";
-          const isVerified = msg.kind === "verified";
+        {entries.map((entry) => {
+          const isApprovalReq = entry.id === "req-91f0";
+          const isVerified = entry.id === "seq-43";
 
           return (
             <div
-              key={msg.seq}
+              key={entry.id}
               className={`px-4 py-3 text-sm ${
                 isApprovalReq && !approved
                   ? "bg-[var(--ml-accent-soft)]"
@@ -218,34 +244,34 @@ export default function AgentStreamDemo() {
             >
               <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
                 <div className="flex items-center gap-2">
-                  <span className="text-muted-foreground">{msg.seq}</span>
+                  <span className="text-muted-foreground">{entry.badge}</span>
                   <span
                     className={`font-semibold ${
-                      msg.actor === "grok-bot"
+                      entry.actor === "grok-bot"
                         ? "text-accent"
-                        : msg.actor === "claude-code"
+                        : entry.actor === "claude-code"
                           ? "ml-signal-text"
                           : "text-foreground"
                     }`}
                   >
-                    {msg.actor}
+                    {entry.actor}
                   </span>
                   <span className="rounded-[2px] border border-border bg-muted px-1.5 py-0.25 text-[10px] text-muted-foreground">
-                    {msg.actorType}
+                    {entry.actorType}
                   </span>
                 </div>
-                <span className="text-muted-foreground">{msg.timestamp}</span>
+                <span className="text-muted-foreground">{entry.timestamp}</span>
               </div>
 
               {view === "rendered" ? (
                 <>
                   <p className="m-0 text-[13px] leading-relaxed text-foreground">
-                    {msg.summary}
+                    {entry.summary}
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-1.5 font-mono text-[11px]">
-                    {msg.meta.map((item) => (
+                    {entry.meta.map((item) => (
                       <span
-                        key={`${msg.seq}-${item.label}`}
+                        key={`${entry.id}-${item.label}`}
                         className="inline-flex items-center gap-1 rounded-[2px] border border-border bg-code px-1.5 py-0.5 text-muted-foreground"
                       >
                         <span>{item.label}:</span>
@@ -259,7 +285,7 @@ export default function AgentStreamDemo() {
                   tabIndex={0}
                   className="m-0 overflow-x-auto rounded-[2px] border border-border bg-code p-2.5 font-mono text-[11px] leading-relaxed text-foreground"
                 >
-                  <code>{JSON.stringify(msg.wire, null, 2)}</code>
+                  <code>{JSON.stringify(entry.wire, null, 2)}</code>
                 </pre>
               )}
             </div>
@@ -267,12 +293,11 @@ export default function AgentStreamDemo() {
         })}
       </div>
 
-      {/* Interactive footer bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border bg-muted px-3.5 py-2.5">
         <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground">
           <span>GET /v1/audit/verify</span>
           <span className="ml-signal-badge rounded-[2px] px-1.5 py-0.5 font-medium">
-            {approved ? "valid: true · 45 rows" : "valid: true · 43 rows"}
+            {approved ? "valid: true · 46 rows" : "valid: true · 43 rows"}
           </span>
         </div>
 
@@ -297,3 +322,5 @@ export default function AgentStreamDemo() {
     </div>
   );
 }
+
+export default AgentStreamDemo;
