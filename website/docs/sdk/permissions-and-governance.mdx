@@ -1,0 +1,158 @@
+---
+title: Permissions, commands, artifacts and audit
+description: Issue and revoke grants, resolve permission requests, register slash commands, store artifacts and inspect the audit log.
+---
+
+These methods manage capability governance, slash commands, binary attachments and tamper-evident audit exports.
+
+## Grants
+
+### `createGrant(input)`
+
+Issues a capability grant to an actor. Requires `grant:create` scope.
+
+```typescript
+const { grantId } = await admin.createGrant({
+  actorId: agentId,
+  resourceType: "channel",
+  resourceId: channelId, // pass null for any resource of this type
+  capability: "message:append",
+  expiresAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+  maxUses: 10,
+});
+```
+
+### `revokeGrant(grantId)`
+
+Revokes a single grant. Requires `grant:create`.
+
+### `revokeAllGrantsForActor(actorId, reason?)`
+
+Revokes every active grant held by an actor in one call and emits `grant.revoked` with `bulk: true` for each grant. Requires `grant:create`.
+
+```typescript
+const { revokedGrantIds } = await admin.revokeAllGrantsForActor(
+  agentId,
+  "Session rotated",
+);
+```
+
+### `listActorGrants(actorId)`
+
+Returns active `GrantRecord[]` held by `actorId`, including `usesCount`, `remainingUses`, `expiresAt` and `constraints`. Requires `grant:create` (even for the caller's own actor ID).
+
+### `checkCapability(actorId, capability)`
+
+Returns `Promise<boolean>` indicating whether `actorId` currently holds an active, unexhausted grant for `capability`. Checking another actor requires `grant:create`.
+
+## Permission requests
+
+### `createPermissionRequest(input)`
+
+Opens an explicit permission request with human-readable `context`.
+
+```typescript
+const { requestId } = await agent.createPermissionRequest({
+  action: "tool:execute:deploy",
+  resourceType: "channel",
+  resourceId: channelId,
+  context: { service: "api", commit: "70edede" },
+});
+```
+
+### `listPermissionRequests(actorId?)`
+
+Lists open permission requests. Non-admins see only their own requests; filtering for another `actorId` requires `grant:create`.
+
+### `getPermissionRequest(requestId)`
+
+Fetches one request by ID (`PermissionRequestRecord | null`), including `status`, `resolvedAt` and `grantId`.
+
+### `resolvePermissionRequest(requestId, approve, options?)`
+
+Approves or denies an open request. Requires `grant:create`. When `approve` is `true`, core automatically issues the matching grant with any supplied `expiresAt` or `maxUses`.
+
+```typescript
+const resolved = await admin.resolvePermissionRequest(requestId, true, {
+  notes: "Approved for single run",
+  maxUses: 1,
+});
+// { ok: true, status: "approved", grantId: "...", commandId: null }
+```
+
+### `waitForPermissionResolution(requestId, options?)`
+
+Polls `getPermissionRequest` until `status` is no longer `"open"`, the timeout elapses or `AbortSignal` fires.
+
+```typescript
+const controller = new AbortController();
+const status = await agent.waitForPermissionResolution(requestId, {
+  timeoutMs: 300_000,
+  pollIntervalMs: 2_000,
+  signal: controller.signal,
+});
+```
+
+## Slash commands
+
+### `registerCommand(input)`
+
+Registers a named slash command in `pending` state and opens a `command:register` permission request for an admin to approve.
+
+```typescript
+const { commandId, requestId } = await agent.registerCommand({
+  name: "deploy",
+  description: "Deploy a commit to staging",
+  argsSchema: { type: "object", properties: { env: { type: "string" } } },
+  channelId, // omit for org-wide command
+});
+```
+
+### `listCommands(channelId?)`
+
+Lists active commands in the org. Pass `channelId` to include commands scoped to that channel alongside org-wide commands.
+
+### `deleteCommand(commandId)`
+
+Disables a registered command. Allowed for the owning actor, an admin with `grant:create`, or a principal with `channel:admin` for channel-scoped commands.
+
+## Artifacts
+
+### `registerArtifact(input)`
+
+Uploads a binary artifact scoped to a channel or thread. Requires `artifact:register` or `message:append` plus read access to the stream. `content` accepts either a `Uint8Array` or a base64 string.
+
+```typescript
+const artifact = await client.registerArtifact({
+  streamId: channelId,
+  streamType: "channel",
+  filename: "report.txt",
+  contentType: "text/plain",
+  content: new TextEncoder().encode("Build metrics attached"),
+});
+
+// Reference the artifact in a message part
+await client.appendMessage({
+  streamId: channelId,
+  streamType: "channel",
+  parts: [
+    { type: "artifact", payload: { artifactId: artifact.id, filename: artifact.filename } },
+  ],
+  idempotencyKey: crypto.randomUUID(),
+});
+```
+
+### `listStreamArtifacts(streamId)`
+
+Lists non-deleted `ArtifactRecord[]` registered on `streamId`.
+
+## Audit
+
+### `fetchAuditRows(options?)`
+
+Exports raw rows from the per-org hash-chained audit log (`{ actorId?, limit? }`). Requires the `audit:read` scope.
+
+```typescript
+const rows = await admin.fetchAuditRows({ actorId: agentId, limit: 100 });
+// [{ id, eventType, payload, prevHash, eventHash, createdAt }]
+```

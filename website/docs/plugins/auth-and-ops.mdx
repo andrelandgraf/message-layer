@@ -1,0 +1,117 @@
+---
+title: Auth, WebSocket and ops plugins
+description: Protect public servers with API keys or HS256 principal tokens, enable WebSockets and add request logging, health metadata and event logging.
+---
+
+## `api-key-header-auth`
+
+Import: `import { apiKeyAuthPlugin } from "message-layer/plugins/api-key-auth"`
+Name: `"api-key-header-auth"`
+
+Guards matching path prefixes with a static shared secret, including `POST /v1/orgs` and `POST /v1/actors`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `headerName` | `"x-api-key"` | Request header carrying the key |
+| `envKey` | `"MESSAGE_LAYER_API_KEY"` | Environment variable holding the expected key |
+| `protectedPrefixes` | `["/v1/"]` | URL path prefixes requiring the key |
+| `strict` | `false` | Return `503` when `envKey` is unset so misconfigured deployments fail closed |
+
+```typescript
+apiKeyAuthPlugin({ strict: true, headerName: "x-api-key" })
+```
+
+## `principal-token-auth`
+
+Import: `import { principalTokenAuthPlugin, mintPrincipalToken } from "message-layer/plugins/principal-token-auth"`
+Name: `"principal-token-auth"`
+
+Verifies short-lived HS256 JWTs minted by your host application (`Authorization: Bearer <jwt>` over HTTP or `?token=<jwt>` over HTTP and WebSocket) and injects `x-principal` (and optionally `x-api-key`) downstream. Browsers authenticate without ever holding the static API key. Requests with a missing or invalid token pass through unchanged, so `principal-token-auth` only enforces authentication when paired with `api-key-header-auth` (`strict: true`).
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `envKey` | `"MESSAGE_LAYER_TOKEN_SECRET"` | Environment variable holding the HS256 signing secret |
+| `queryName` | `"token"` | Query parameter checked on HTTP and WebSocket requests |
+| `injectApiKey` | `true` | Inject `x-api-key` after verifying a token so `api-key-header-auth` accepts it |
+| `apiKeyEnvKey` | `"MESSAGE_LAYER_API_KEY"` | Env variable read when `injectApiKey` is `true` |
+| `apiKeyHeader` | `"x-api-key"` | Header name used for injected API key |
+| `protectedPrefixes` | `["/v1/"]` | Path prefixes the plugin acts on |
+| `replayWindowSeconds` | `0` (disabled) | Any value `> 0` enables in-process `jti` replay tracking, rejecting reused `jti` values until the token's `exp` elapses |
+
+### Minting tokens from trusted host code
+
+```typescript
+import { mintPrincipalToken } from "message-layer/plugins/principal-token-auth";
+
+const token = mintPrincipalToken({
+  secret: process.env.MESSAGE_LAYER_TOKEN_SECRET!,
+  actorId,
+  orgId,
+  scopes: ["message:append"],
+  provider: "myapp/web",
+  jti: crypto.randomUUID(),
+  ttlSeconds: 3600,
+});
+```
+
+Token claims: `sub` (`actorId`), `oid` (`orgId`), `scp` (`scopes`), `pvd` (`provider`), `iat`, `exp` and `jti`.
+
+:::warning[Registration order with api-key-header-auth]
+Always register `api-key-header-auth` first and `principal-token-auth` second. Both wrap the HTTP `upgrade` event with `prependListener`, so registering `principal-token-auth` second ensures it runs first on WebSocket upgrades and injects `x-api-key` before `api-key-header-auth` checks it.
+:::
+
+## `websocket`
+
+Import: `import { websocketPlugin } from "message-layer/plugins/websocket"`
+Name: `"websocket"`
+
+Attaches the WebSocket upgrade server on `onServerBound`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `path` | `"/v1/ws"` | WebSocket upgrade path |
+
+See [WebSocket protocol](/reference/websocket) for the full frame specification.
+
+## `request-logging`
+
+Import: `import { requestLoggingPlugin } from "message-layer/plugins/request-logging"`
+Name: `"request-logging"`
+
+Logs method, path, status code and duration for every HTTP request.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `prefix` | `"[ml]"` | Log line prefix |
+
+## `health-meta`
+
+Import: `import { healthMetaPlugin } from "message-layer/plugins/health-meta"`
+Name: `"health-meta"`
+
+Adds `GET /health/meta` returning storage adapter, optional version and active plugin names:
+
+```json
+{
+  "ok": true,
+  "adapter": "postgres",
+  "version": "1.2.0",
+  "plugins": ["request-logging", "health-meta", "websocket"]
+}
+```
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `includeAdapter` | `true` | Include the active `SqlDatabase` adapter name |
+| `version` | none | Optional application version string |
+
+## `event-logger`
+
+Import: `import { eventLoggerPlugin } from "message-layer/plugins/event-logger"`
+Name: `"event-logger"`
+
+Logs every `DomainEvent` emitted on the shared `EventBus`.
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `prefix` | `"[event]"` | Log line prefix |

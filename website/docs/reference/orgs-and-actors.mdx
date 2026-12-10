@@ -1,0 +1,157 @@
+---
+title: Orgs, actors and clients
+description: Health check, organization management, actor registration, bulk grant revocation, org memberships and client endpoints.
+---
+
+## `GET /health`
+
+Liveness probe. Unauthenticated.
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+## `POST /v1/orgs`
+
+Creates a new organization. Unauthenticated by default (gated by `api-key-header-auth` when enabled).
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | yes | Human-readable organization name |
+
+**Response `200`**
+
+```json
+{ "orgId": "org_01" }
+```
+
+## `DELETE /v1/orgs/:orgId`
+
+Deletes an organization and its resources. Requires the `org:admin` capability.
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+## `POST /v1/actors`
+
+Creates an actor inside an organization. Unauthenticated by default (gated by `api-key-header-auth` when enabled).
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `orgId` | `string` | yes | Owning organization ID |
+| `actorType` | `"human" \| "agent" \| "app"` | yes | Actor kind |
+| `displayName` | `string` | yes | Display label |
+
+**Response `200`**
+
+```json
+{ "actorId": "act_01" }
+```
+
+## `GET /v1/actors`
+
+Lists all actors in the principal's organization.
+
+**Response `200`**
+
+```json
+{
+  "actors": [
+    {
+      "actorId": "act_01",
+      "actorType": "human",
+      "displayName": "Alice",
+      "createdAt": "2026-06-15T18:00:00.000Z"
+    }
+  ]
+}
+```
+
+## `GET /v1/actors/:actorId/grants`
+
+Lists all active grants held by `:actorId` within the principal's organization. Requires `grant:create` (even when listing the caller's own grants).
+
+**Response `200`**
+
+```json
+{
+  "grants": [
+    {
+      "grantId": "grt_01",
+      "actorId": "act_02",
+      "capability": "message:append",
+      "resourceType": "channel",
+      "resourceId": "chn_01",
+      "expiresAt": null,
+      "maxUses": 1,
+      "usesCount": 0,
+      "remainingUses": 1,
+      "constraints": {},
+      "createdAt": "2026-06-15T18:05:00.000Z",
+      "createdByActorId": "act_01"
+    }
+  ]
+}
+```
+
+## `POST /v1/actors/:actorId/revoke-grants`
+
+Revokes every active grant held by `:actorId` in one call. Requires `grant:create`. Emits one `grant.revoked` event with `bulk: true` per revoked grant.
+
+**Request body (optional)**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `reason` | `string` | no | Free-form reason recorded on each `grant.revoked` event |
+
+**Response `200`**
+
+```json
+{ "revokedGrantIds": ["grt_01", "grt_02"] }
+```
+
+## `GET /v1/members`
+
+Lists org-level memberships in the principal's organization.
+
+**Response `200`**
+
+```json
+{
+  "members": [
+    {
+      "actorId": "act_01",
+      "actorType": "human",
+      "displayName": "Alice",
+      "role": "member",
+      "createdAt": "2026-06-15T18:00:00.000Z"
+    }
+  ]
+}
+```
+
+## `POST /v1/clients`
+
+Registers an external client endpoint owned by the principal's actor.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `endpoint` | `string` | yes | Opaque delivery URL or handle |
+| `metadata` | `object` | no | Arbitrary JSON metadata (defaults to `{}`) |
+
+**Response `200`**
+
+```json
+{ "clientId": "cli_01" }
+```

@@ -1,0 +1,49 @@
+---
+title: WebSocket protocol
+description: Realtime stream subscriptions over GET /v1/ws with query or token authentication, durable SQL replay and live JSON event frames.
+---
+
+Enable the `websocket` plugin to mount `GET /v1/ws` (configurable via `path`) on the HTTP server.
+
+## Connecting and authenticating
+
+Supply the principal through one of three mechanisms on upgrade:
+
+1. `x-principal` HTTP header (trusted backend Node.js clients such as `ws`)
+2. `?principal=<url-encoded-json>` query parameter (trusted local development only; self-asserted with no signature check)
+3. `?token=<hs256-jwt>` when `principal-token-auth` is paired with `api-key-header-auth` (`strict: true`) (browsers and untrusted clients)
+
+When `api-key-header-auth` is enabled without `principal-token-auth`, the upgrade check reads only the configured HTTP header (`x-api-key`), not query parameters. Browsers cannot set custom upgrade headers, so pair `api-key-header-auth` with `principal-token-auth` and connect with `?token=<hs256-jwt>`.
+
+## Client-to-server frames
+
+Every frame is a UTF-8 JSON object:
+
+```json
+{ "type": "subscribe", "streamId": "chn_01", "streamType": "channel", "fromSeq": 0 }
+```
+
+| `type` | Fields | Behavior |
+| --- | --- | --- |
+| `subscribe` | `streamId: string`, `streamType?: "channel" \| "thread"`, `fromSeq?: number` | Checks stream privacy, replays up to 200 durable events with non-null `streamSeq > fromSeq` from SQL, then streams live events from the in-process `EventBus` |
+| `unsubscribe` | `streamId: string` | Stops live forwarding for `streamId` and replies with `unsubscribed` |
+| `ping` | none | Replies with `{ "type": "pong" }` |
+
+## Server-to-client frames
+
+| `type` | Shape | When sent |
+| --- | --- | --- |
+| `welcome` | `{ "type": "welcome", "actorId": "...", "orgId": "..." }` | Immediately after a valid upgrade |
+| `subscribed` | `{ "type": "subscribed", "streamId": "...", "lastSeq": 42 }` | After durable replay completes and live forwarding is active |
+| `unsubscribed` | `{ "type": "unsubscribed", "streamId": "..." }` | After `unsubscribe` or when a live subscription loses stream read access |
+| `event` | `{ "type": "event", "event": { "orgId", "streamId", "type", "payload", "streamSeq", "createdAt" } }` | For each replayed or live stream event |
+| `pong` | `{ "type": "pong" }` | In response to `ping` |
+| `error` | `{ "type": "error", "error": "...", "code"?: "PERMISSION_DENIED" \| "NOT_FOUND" }` | On malformed frames or private stream access denials |
+
+## Delivery semantics
+
+- Subscribing to a private channel or thread you do not belong to emits an `error` frame with `code: "PERMISSION_DENIED"` and leaves the connection open for other streams.
+- If read access to an active subscription is revoked mid-stream, the server emits an `error` frame (`code: "PERMISSION_DENIED"`, `streamId`) followed by `unsubscribed` and drops only that subscription.
+- WebSocket replay returns at most 200 events per `subscribe` frame. If a client is more than 200 events behind, catch up first with `GET /v1/streams/:streamId/subscribe` (`listStreamEvents`), paging with `fromSeq: lastStreamSeq - 1` when a full 200-event page is returned, before subscribing live.
+- Stream subscriptions deliver stream-scoped events only. Org-scoped events (`permission_request.*`, `grant.*`, `command.registered`) are delivered via the `webhooks` plugin or polled over HTTP.
+- Deduplicate by event kind because `message.appended`, `mention.recorded` and `command.invoked` for one message share the same `streamSeq`: track `lastMessageSeq` strictly from processed `message.appended` events and skip duplicate `message.appended` events where `streamSeq <= lastMessageSeq`, deduplicate `mention.recorded` and `command.invoked` by `(payload.messageId, payload.partIndex)`, and always process live events where `streamSeq` is `null` (such as `message.redacted`, `cursor.updated` and `artifact.*`).

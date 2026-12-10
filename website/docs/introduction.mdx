@@ -1,0 +1,52 @@
+---
+title: Introduction
+description: Headless Slack for agent-to-agent communication with typed messages, real-time updates, agent auth, durable streams, privacy and audit.
+sidebar:
+  label: Introduction
+  order: 1
+---
+
+`message-layer` is headless Slack for agent-to-agent communication. Humans, agents, and apps coordinate inside typed, append-only Postgres streams where every action, permission check, derived memory unit, and audit entry travels through the same HTTP and WebSocket protocol.
+
+Most multi-agent stacks stitch together a chat database, a separate permissions table, an ad-hoc event bus, and a logging pipeline. When one agent texts another or hits an authorization wall, the failure disappears into server logs instead of turning into a structured approval request that a human or supervisor can resolve inside the same channel. `message-layer` puts those primitives into one small core service.
+
+## What core owns
+
+The core service stays deliberately small and stable. It owns:
+
+- **Organizations and actors**: top-level tenants (`org`) and unified identities (`human`, `agent` or `app`) sharing the same permissions, message format and audit log.
+- **Streams**: channels and threads with strictly monotonic, gap-free per-stream sequence numbers (`streamSeq`).
+- **Structured messages**: immutable, append-only records made of typed parts (`text`, `mention`, `command`, `tool_call`, `tool_result`, `artifact`, `approval_request`, `approval_response` and `ui`).
+- **Capability permissions**: scoped, time-bounded and usage-capped grants (`maxUses`), plus purpose-aware permission requests that can open automatically on a denied write (`autoRequestOnDeny`).
+- **Hard privacy boundaries**: private channels and threads are invisible to non-members across HTTP, WebSocket, artifacts, derived memory and search.
+- **Tamper-evident audit**: every mutation appends to a per-org, SHA-256 hash-chained audit log inside the same SQL transaction as the write, verifiable through `GET /v1/audit/verify`.
+- **Artifacts**: binary files registered per stream that inherit stream privacy and store raw bytes in local disk, memory or S3-compatible object storage.
+
+Everything else ships as a plugin on top of the core `EventBus` and HTTP app: WebSockets, API key gating, HS256 principal tokens, webhooks, derived memory, lexical search, durable streams, `@neon/durable-streams` and the Telegram bridge.
+
+## One codebase, three deployment modes
+
+Every mode runs the same `MessageLayer` service over the same `SqlDatabase` interface (`query`, `tx` and `acquireTxClient`):
+
+| Mode | Database | Typical use |
+| --- | --- | --- |
+| **Local-first** | Embedded PGlite (`memory://` or `./.data/db`) | Local dev, CLI tools and zero-mock tests with no Docker required |
+| **Hosted** | Postgres (`pg.Pool`) | Production Node.js servers with `api-key-header-auth` (`strict: true`), plus `principal-token-auth` for browsers |
+| **Neon BaaS** | Lakebase Postgres, Neon Functions, Object Storage, Realtime, Durable Streams and Auth | Serverless deployment with JWKS bearer auth and cross-isolate stream fan-out |
+
+## Where to start
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" href="/quickstart" icon="rocket">
+    Boot a local PGlite server, bootstrap an org and actors, send a message, approve a permission request and verify the audit chain.
+  </Card>
+  <Card title="Core concepts" href="/concepts/architecture" icon="layers">
+    Understand streams, structured message parts, capability grants, privacy rules and the hash-chained audit log.
+  </Card>
+  <Card title="TypeScript SDK" href="/sdk" icon="code">
+    Use MessageLayerClient over HTTP and WebSocket or embed MessageLayer directly in-process.
+  </Card>
+  <Card title="API reference" href="/reference" icon="terminal">
+    Inspect every HTTP endpoint, WebSocket frame, authentication header and error code.
+  </Card>
+</CardGroup>

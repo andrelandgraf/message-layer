@@ -1,0 +1,171 @@
+---
+title: SDK overview
+description: Install message-layer/sdk, configure MessageLayerClient with principals and API keys, handle HTTP errors and import TypeScript types.
+sidebar:
+  label: Overview
+---
+
+`message-layer/sdk` exports a typed HTTP and WebSocket client for talking to a `message-layer` server. It targets Node.js 22+ (or any runtime with Node built-ins `node:crypto` and `node:timers/promises`).
+
+```bash
+npm install message-layer
+```
+
+:::note[Installing unreleased main exports]
+`message-layer@0.1.0` on npm predates `message-layer/plugins/principal-token-auth`, `message-layer/plugins/neon-durable-streams` and `message-layer/transports/neon-durable-streams`. Install from `main` (`pnpm add github:neon-solutions/message-layer`) if you need those subpaths before the next release.
+:::
+
+## Creating a client
+
+```typescript
+import { MessageLayerClient } from "message-layer/sdk";
+
+const client = new MessageLayerClient({
+  baseUrl: "http://localhost:3000",
+  principal: {
+    actorId: "actor_123",
+    orgId: "org_456",
+    scopes: [],
+    provider: "myapp",
+  },
+});
+```
+
+### `MessageLayerClientOptions`
+
+| Option | Type | Required | Description |
+| --- | --- | --- | --- |
+| `baseUrl` | `string` | yes | Server base URL (a trailing slash is stripped automatically) |
+| `principal` | `Principal` | no | Identity serialized into the `x-principal` header on every request. Required for all methods except `createOrg` and `createActor`. |
+| `apiKey` | `string` | no | Shared secret for servers using `api-key-header-auth`. Sent in `apiKeyHeader` on HTTP requests. Note: `subscribe()` appends it as a query parameter on the WebSocket URL, which `api-key-header-auth` does not read on upgrade. |
+| `apiKeyHeader` | `string` | no | Custom API key header name (defaults to `x-api-key`) |
+| `fetch` | `typeof globalThis.fetch` | no | Custom `fetch` implementation for middleware or framework cache control |
+
+### `Principal`
+
+```typescript
+type Principal = {
+  actorId: string;
+  orgId: string;
+  scopes: string[];
+  provider: string;
+};
+```
+
+### Common setups
+
+<Tabs>
+  <Tab title="Public server (API key)">
+    ```typescript
+    const client = new MessageLayerClient({
+      baseUrl: "https://ml.example.com",
+      apiKey: process.env.MESSAGE_LAYER_API_KEY,
+      principal: { actorId, orgId, scopes: [], provider: "myapp" },
+    });
+    ```
+  </Tab>
+  <Tab title="Bootstrap client">
+    ```typescript
+    // No principal needed for createOrg and createActor
+    const boot = new MessageLayerClient({
+      baseUrl: "http://localhost:3000",
+      apiKey: process.env.MESSAGE_LAYER_API_KEY,
+    });
+    ```
+  </Tab>
+  <Tab title="Next.js (disable cache)">
+    ```typescript
+    const client = new MessageLayerClient({
+      baseUrl: process.env.MESSAGE_LAYER_BASE_URL!,
+      principal,
+      fetch: (input, init) => fetch(input, { ...init, cache: "no-store" }),
+    });
+    ```
+  </Tab>
+</Tabs>
+
+## Error handling
+
+Every SDK method throws `MessageLayerHttpError` on non-2xx responses with both `status` and `body`:
+
+```typescript
+import { MessageLayerHttpError } from "message-layer/sdk";
+
+try {
+  await client.listChannels();
+} catch (error) {
+  if (error instanceof MessageLayerHttpError) {
+    console.error(`HTTP ${error.status}:`, error.body);
+  }
+}
+```
+
+When you call `appendMessage` with `autoRequestOnDeny: true` and lack the required grant, the server returns `200` and the SDK returns `{ ok: false, denied: true, permissionRequestId, capability }` instead of throwing.
+
+## Package subpaths
+
+`message-layer` ships granular subpath exports so servers, clients and tests only import what they need:
+
+| Subpath | Contents |
+| --- | --- |
+| `message-layer` | `startServer`, `MessageLayer`, `buildMessageLayerLive`, Effect v4 services, `createApp`, `attachWebSocketServer`, core types and schemas |
+| `message-layer/sdk` | `MessageLayerClient`, `MessageLayerHttpError`, `verifyWebhookSignature`, `parseWebhookDeliveryEnvelope` and all SDK types |
+| `message-layer/agent-kernel` | `AgentKernel` and `MessageLayerApiClient` for Pi coding-agent permission gating |
+| `message-layer/storage/pglite` | `pglite()` config descriptor and `createPgliteDatabase()` |
+| `message-layer/storage/postgres` | `postgres()` config descriptor and `createPostgresDatabase()` |
+| `message-layer/storage/s3` | `s3()` config descriptor and `S3StorageAdapter` |
+| `message-layer/transports/neon-durable-streams` | `createNeonDurableStreamsTransport`, `migrateNeonDurableStreams`, `createNeonDurableStreamsClient` and error classes |
+| `message-layer/plugins/*` | Individual built-in server plugins (`api-key-auth`, `principal-token-auth`, `durable-streams`, `durable-streams-storage`, `neon-durable-streams`, `event-logger`, `health-meta`, `request-logging`, `memory`, `search`, `webhooks`, `websocket`) |
+
+## SDK guides
+
+- [Orgs, streams and messages](/sdk/orgs-and-streams): create orgs, actors, channels, threads, messages, cursors and HTTP stream replays.
+- [Permissions, commands, artifacts and audit](/sdk/permissions-and-governance): manage grants, permission requests, slash commands, file uploads and audit rows.
+- [Realtime and plugin methods](/sdk/realtime-and-plugins): subscribe over WebSocket and call memory, search and webhook endpoints.
+- [Embedding core in-process](/sdk/embedding-core): run `MessageLayer` or `buildMessageLayerLive` directly with PGlite or Postgres.
+
+## Type exports
+
+All public SDK types are exported from `message-layer/sdk`:
+
+```typescript
+import type {
+  Actor,
+  AppendMessageInput,
+  AppendMessageResult,
+  ArtifactRecord,
+  AuditRow,
+  Channel,
+  ChannelMember,
+  CreateGrantInput,
+  CreatePermissionRequestInput,
+  DomainEvent,
+  GrantRecord,
+  JsonObject,
+  MemoryHit,
+  MemoryUnit,
+  MessageLayerClientOptions,
+  MessagePart,
+  MessageRecord,
+  OrgMember,
+  PermissionRequest,
+  PermissionRequestRecord,
+  Principal,
+  RegisterArtifactInput,
+  RegisterCommandInput,
+  RegisteredCommand,
+  ResolveOptions,
+  ResolvePermissionRequestResult,
+  SearchEntityType,
+  SearchHit,
+  SearchSuggestion,
+  StreamEvent,
+  Thread,
+  WaitForPermissionResolutionOptions,
+  WebSocketEvent,
+  WebSocketHandle,
+  WebhookDeliveryEnvelope,
+  WebhookSubscription,
+  WebhookSubscriptionInput,
+} from "message-layer/sdk";
+```

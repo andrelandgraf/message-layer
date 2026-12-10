@@ -1,0 +1,135 @@
+---
+title: Artifacts and audit
+description: Upload, inspect, download and soft-delete binary artifacts, and export or verify the per-org audit hash chain.
+---
+
+## Artifacts
+
+Artifacts are binary payloads scoped to a channel or thread. Metadata lives in Postgres while raw bytes live in the configured `StorageAdapter` (`local-fs`, `memory` or `s3`). Every artifact inherits the privacy boundary of its owning stream.
+
+### `POST /v1/artifacts`
+
+Registers an artifact on a stream. Requires read access to the stream plus `artifact:register` or `message:append`.
+
+**Request body**
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `streamId` | `string` | yes | Owning channel or thread ID |
+| `streamType` | `"channel" \| "thread"` | yes | Stream kind |
+| `filename` | `string` | yes | Original filename (sanitized into `Content-Disposition` on download) |
+| `contentType` | `string` | yes | MIME type |
+| `contentBase64` | `string` | yes | Strict base64-encoded bytes (decoded length must be `> 0` and `<= ARTIFACTS_MAX_BYTES`, default 10 MB) |
+| `sha256` | `string` | no | Optional hex digest checked against the server-computed SHA-256 |
+
+**Response `200`**
+
+```json
+{
+  "artifact": {
+    "id": "art_01",
+    "orgId": "org_01",
+    "streamId": "chn_01",
+    "streamType": "channel",
+    "filename": "report.txt",
+    "contentType": "text/plain",
+    "size": 22,
+    "sha256": "10fb5269e3b173220c42cc60988de7aaceae306607b9615be49fcba199293bb7",
+    "storageKind": "local-fs",
+    "createdByActorId": "act_01",
+    "createdAt": "2026-06-15T18:10:00.000Z",
+    "deleted": false,
+    "deletedAt": null,
+    "deletedByActorId": null
+  }
+}
+```
+
+### `GET /v1/artifacts/:artifactId`
+
+Returns `{ "artifact": ArtifactRecord }`. Requires read access to the owning stream.
+
+### `GET /v1/artifacts/:artifactId/content`
+
+Downloads raw artifact bytes. Requires read access to the owning stream. Deleted artifacts return `404`.
+
+**Response headers**
+
+- `Content-Type`: stored MIME type
+- `Content-Disposition`: `attachment; filename="<sanitized>"`
+- `X-Content-Type-Options`: `nosniff`
+- `x-artifact-id`, `x-artifact-size`, `x-artifact-sha256`
+
+### `GET /v1/streams/:streamId/artifacts`
+
+Lists artifacts attached to a stream in chronological order.
+
+**Query parameters**
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| `includeDeleted` | `"true" \| "false"` | `"false"` | Include soft-deleted tombstones |
+
+**Response `200`**
+
+```json
+{ "artifacts": [] }
+```
+
+### `DELETE /v1/artifacts/:artifactId`
+
+Soft-deletes an artifact and emits `artifact.deleted`. Allowed for the uploader or principals with `artifact:admin` (scope or stream grant).
+
+**Query parameters**
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| `reason` | `string` | `""` | Free-form reason attached to the `artifact.deleted` event |
+
+**Response `200`**
+
+```json
+{ "ok": true }
+```
+
+## Audit log
+
+Both audit endpoints are read-only and require the `audit:read` scope on `x-principal`.
+
+### `GET /v1/audit/rows`
+
+Exports rows from the per-org hash-chained audit log.
+
+**Query parameters**
+
+| Param | Type | Default | Description |
+| --- | --- | --- | --- |
+| `actorId` | `string` | all | Filter rows by actor |
+| `limit` | `integer` | server default (max `5000`) | Maximum rows returned |
+
+**Response `200`**
+
+```json
+{
+  "rows": [
+    {
+      "id": "aud_01",
+      "eventType": "message.appended",
+      "payload": { "messageId": "msg_01" },
+      "prevHash": null,
+      "eventHash": "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4",
+      "createdAt": "2026-06-15T18:06:00.000Z"
+    }
+  ]
+}
+```
+
+### `GET /v1/audit/verify`
+
+Recomputes the per-org SHA-256 hash chain across all audit rows and reports the first mismatch if any row was modified or deleted out of band.
+
+**Response `200`**
+
+```json
+{ "valid": true, "firstBadIndex": null, "total": 14 }
+```
