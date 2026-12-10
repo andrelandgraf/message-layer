@@ -122,7 +122,8 @@ export const queryMessagesOp = (deps: MessageDeps) =>
         ? null
         : encodeQueryCursor({
             createdAt: tail.created_at,
-            id: tail.id,
+            streamId: tail.stream_id,
+            streamSeq: tail.stream_seq,
             order: validated.order,
           });
 

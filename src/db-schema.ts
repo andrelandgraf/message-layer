@@ -205,7 +205,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_registered_commands_active_unique
   WHERE status IN ('pending', 'active');
 
 CREATE INDEX IF NOT EXISTS idx_messages_stream ON messages(stream_id, stream_seq);
-CREATE INDEX IF NOT EXISTS idx_messages_org_created ON messages(org_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_messages_org_created ON messages(org_id, created_at, stream_id, stream_seq);
 CREATE INDEX IF NOT EXISTS idx_message_targets_actor ON message_targets(org_id, target_actor_id, target_kind, message_id);
 CREATE INDEX IF NOT EXISTS idx_message_targets_command ON message_targets(org_id, command_name, message_id);
 CREATE INDEX IF NOT EXISTS idx_events_stream ON events(stream_id, stream_seq);

@@ -520,7 +520,7 @@ describe("cross-stream message query & unread summary oracles", () => {
       await service.createGrant(pAlice, actor, "channel", chA, "message:append");
       await service.createGrant(pAlice, actor, "channel", chB, "message:append");
 
-      // Messages 0,1,2 share t0 (tie-breaking on id); messages 3 and 4 advance to t0+1s and t0+2s
+      // Messages 0,1,2 share t0 (tie-breaking on streamId, streamSeq); messages 3 and 4 advance to t0+1s and t0+2s
       const offsetsMs = [0, 0, 0, 1000, 2000];
       const baseMs = currentTimeMs;
 
@@ -534,8 +534,50 @@ describe("cross-stream message query & unread summary oracles", () => {
         });
       }
 
+      // Page-order ack loop across 20 messages sharing the exact same timestamp in one stream must not drop any message
+      const chTied = await service.createChannel(pAlice, "tied", "public");
+      await service.createGrant(pAlice, actor, "channel", chTied, "message:append");
+      const tiedClock = currentTimeMs;
+
+      for (let i = 1; i <= 20; i++) {
+        currentTimeMs = tiedClock;
+        await service.appendMessage(pAlice, {
+          streamId: chTied,
+          streamType: "channel",
+          parts: [{ type: "text", payload: { text: `tied-${i}` } }],
+          idempotencyKey: `tied-${i}`,
+        });
+      }
+
+      const ackedSeqs: number[] = [];
+      let ackGuard = 0;
+
+      while (ackGuard++ < 20) {
+        const unreadPage = await service.queryMessages(pAlice, {
+          streamIds: [chTied],
+          unread: "ack",
+          order: "asc",
+          limit: 3,
+        });
+
+        if (unreadPage.messages.length === 0) {
+          break;
+        }
+
+        for (const msg of unreadPage.messages) {
+          ackedSeqs.push(msg.streamSeq);
+          await service.updateCursor(pAlice, msg.streamId, msg.streamSeq, msg.streamSeq);
+        }
+      }
+
+      expect(ackedSeqs).toEqual(Array.from({ length: 20 }, (_, idx) => idx + 1));
+
       for (const order of ["asc", "desc"] as const) {
-        const full = await service.queryMessages(pAlice, { order, limit: 50 });
+        const full = await service.queryMessages(pAlice, {
+          streamIds: [chA, chB],
+          order,
+          limit: 50,
+        });
         expect(full.messages).toHaveLength(5);
         expect(new Set(full.messages.map((m) => m.createdAt)).size).toBe(3);
         expect(full.hasMore).toBe(false);
@@ -547,7 +589,12 @@ describe("cross-stream message query & unread summary oracles", () => {
           let guard = 0;
 
           while (guard++ < 20) {
-            const page = await service.queryMessages(pAlice, { order, limit: pageSize, cursor });
+            const page = await service.queryMessages(pAlice, {
+              streamIds: [chA, chB],
+              order,
+              limit: pageSize,
+              cursor,
+            });
             collected.push(...page.messages.map((m) => m.id));
 
             if (!page.hasMore) {
@@ -579,7 +626,12 @@ describe("cross-stream message query & unread summary oracles", () => {
       await expect(
         service.queryMessages(pAlice, {
           order: "asc",
-          cursor: encodeQueryCursor({ createdAt: "2026-06-01T12:00:00.000Z", id: "x", order: "desc" }),
+          cursor: encodeQueryCursor({
+            createdAt: "2026-06-01T12:00:00.000Z",
+            streamId: "ch-1",
+            streamSeq: 1,
+            order: "desc",
+          }),
         }),
       ).rejects.toBeInstanceOf(ValidationError);
 
@@ -597,6 +649,15 @@ describe("cross-stream message query & unread summary oracles", () => {
       );
       await expect(
         service.queryMessages(pAlice, { since: "June 1, 2026" }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      await expect(
+        service.queryMessages(pAlice, { since: "2026-02-30T12:00:00Z" }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      await expect(
+        service.queryMessages(pAlice, { since: "2026-06-01T24:00:00Z" }),
+      ).rejects.toBeInstanceOf(ValidationError);
+      await expect(
+        service.queryMessages(pAlice, { since: "2026-06-01T12:00:00+25:00" }),
       ).rejects.toBeInstanceOf(ValidationError);
       await expect(service.queryMessages(pAlice, { channelId: "   " })).rejects.toBeInstanceOf(
         ValidationError,

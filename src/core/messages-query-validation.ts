@@ -4,6 +4,7 @@ import {
   formatSchemaError,
   MessagePartTypeSchema,
   MessageQueryScopeSchema,
+  PositiveIntSchema,
   QueryMessagesOrderSchema,
   StreamTypeSchema,
   UnreadWatermarkSchema,
@@ -28,7 +29,8 @@ const MAX_STREAM_IDS = 100;
 
 const QueryCursorPayloadSchema = Schema.Struct({
   createdAt: Schema.NonEmptyString,
-  id: Schema.NonEmptyString,
+  streamId: Schema.NonEmptyString,
+  streamSeq: PositiveIntSchema,
   order: QueryMessagesOrderSchema,
 });
 
@@ -66,7 +68,38 @@ export type ValidatedUnreadSummaryOptions = ValidatedMessageQueryFilter & {
 };
 
 const ISO_TIMESTAMP_PATTERN =
-  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u;
+  /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})T(?<hour>\d{2}):(?<minute>\d{2}):(?<second>\d{2})(?:\.\d{1,9})?(?:Z|[+-](?<tzHour>\d{2}):(?<tzMinute>\d{2}))$/u;
+
+const isValidIsoCalendarTimestamp = (value: string): boolean => {
+  const groups = ISO_TIMESTAMP_PATTERN.exec(value)?.groups;
+
+  if (groups === undefined) {
+    return false;
+  }
+
+  const year = Number(groups.year);
+  const month = Number(groups.month);
+  const day = Number(groups.day);
+
+  if (Number(groups.hour) > 23) {
+    return false;
+  }
+
+  if (
+    groups.tzHour !== undefined &&
+    (Number(groups.tzHour) > 23 || Number(groups.tzMinute) > 59)
+  ) {
+    return false;
+  }
+
+  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+
+  return (
+    calendarCheck.getUTCFullYear() === year &&
+    calendarCheck.getUTCMonth() === month - 1 &&
+    calendarCheck.getUTCDate() === day
+  );
+};
 
 export const encodeQueryCursor = (payload: QueryCursorPayload): string =>
   Buffer.from(JSON.stringify(payload), "utf8").toString("base64url");
@@ -128,7 +161,7 @@ const validateOptionalIsoTimestamp = (
   }
 
   const trimmed = value.trim();
-  const parsed = ISO_TIMESTAMP_PATTERN.test(trimmed) ? Date.parse(trimmed) : Number.NaN;
+  const parsed = isValidIsoCalendarTimestamp(trimmed) ? Date.parse(trimmed) : Number.NaN;
 
   if (Number.isNaN(parsed)) {
     return Effect.fail(

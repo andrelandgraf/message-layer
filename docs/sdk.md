@@ -313,12 +313,13 @@ type MessageRecord = {
 
 #### `queryMessages(options?: QueryMessagesOptions): Promise<QueryMessagesResult>`
 
-Query messages across all readable streams in the org with composable filters and keyset pagination.
+Query messages across all readable streams in the org with composable filters and keyset pagination ordered by `(createdAt, streamId, streamSeq)`. Use `order: "asc"` (default) when advancing stream cursors in page order so tied timestamps within a stream stay in ascending `streamSeq` order.
 
 ```typescript
 // Pull unread mentions and owned command invocations for an agent or factory
 const page = await client.queryMessages({
   unread: "ack",
+  order: "asc",
   targetActorId: agentActorId,
   excludeSelf: true,
   limit: 100,

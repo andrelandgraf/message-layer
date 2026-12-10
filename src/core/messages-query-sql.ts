@@ -196,8 +196,8 @@ export const buildQueryMessagesSql = (
   if (options.cursor !== undefined) {
     const op = options.order === "asc" ? ">" : "<";
 
-    allClauses.push(`(m.created_at ${op} ? OR (m.created_at = ? AND m.id ${op} ?))`);
-    params.push(options.cursor.createdAt, options.cursor.createdAt, options.cursor.id);
+    allClauses.push(`(m.created_at, m.stream_id, m.stream_seq) ${op} (?, ?, ?)`);
+    params.push(options.cursor.createdAt, options.cursor.streamId, options.cursor.streamSeq);
   }
 
   const direction = options.order === "asc" ? "ASC" : "DESC";
@@ -209,7 +209,7 @@ SELECT m.id, m.stream_id, rs.stream_type, rs.channel_id, m.stream_seq, m.actor_i
 FROM messages m
 INNER JOIN readable_streams rs ON rs.stream_id = m.stream_id${cursorJoin}
 WHERE ${allClauses.join(" AND ")}
-ORDER BY m.created_at ${direction}, m.id ${direction}
+ORDER BY m.created_at ${direction}, m.stream_id ${direction}, m.stream_seq ${direction}
 LIMIT ?`;
 
   return { sql, params };

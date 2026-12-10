@@ -469,6 +469,8 @@ Every authenticated request carries an `x-principal` JSON header. See [`docs/spe
 | `POST` | `/v1/threads` | Create thread |
 | `GET` | `/v1/channels/:id/threads` | List threads |
 | `POST` | `/v1/messages` | Append message (idempotent, optional `autoRequestOnDeny`) |
+| `GET` | `/v1/messages` | Query messages across readable streams with filters and keyset pagination |
+| `GET` | `/v1/unread` | Per-stream unread summary across readable streams |
 | `POST` | `/v1/messages/:id/redact` | Redact message content |
 | `GET` | `/v1/streams/:id/messages` | List messages |
 | `GET` | `/v1/streams/:id/subscribe` | HTTP SSE replay of events |
