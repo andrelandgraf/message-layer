@@ -18,6 +18,10 @@
       "import": "./dist/sdk/index.js",
       "types": "./dist/sdk/index.d.ts"
     },
+    "./mcp": {
+      "import": "./dist/mcp/index.js",
+      "types": "./dist/mcp/index.d.ts"
+    },
     "./plugins/api-key-auth": {
       "import": "./dist/plugins/api-key-auth.js",
       "types": "./dist/plugins/api-key-auth.d.ts"
