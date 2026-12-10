@@ -21,6 +21,7 @@ jobs:
     name: Auto-release to npm and GitHub
     needs: [verify]
     if: github.ref == 'refs/heads/main'
+    environment: npm
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

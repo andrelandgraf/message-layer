@@ -53,7 +53,7 @@ Every merge to `main` automatically publishes a new version to npm and creates a
 
 - **Version selection:** `scripts/release-version.ts` reads `package.json`, the npm registry packument (including unpublished `time` entries), and `v*` git tags. If `package.json#version` is higher than every released version, that exact version is published (for intentional minor or major bumps). Otherwise, the highest released version is patch-incremented (`X.Y.(Z+1)`). No release commit is pushed back to `main`.
 - **Idempotency and safety:** If `HEAD` no longer matches `origin/main` (for example, when another merge landed during `verify` or an older workflow run is re-run), the release job logs a notice and skips publishing rather than shipping stale code or turning `main` red. If `HEAD` was already published on npm (matched by `gitHead`), the workflow skips `npm publish` and ensures the GitHub Release exists.
-- **Authentication:** Uses npm Trusted Publishing (OIDC) with `--provenance --access public`. Configure `neon-solutions` / `message-layer` / workflow `release.yml` under **Trusted Publisher** at `https://www.npmjs.com/package/message-layer/access`.
+- **Authentication:** Uses npm Trusted Publishing (OIDC) with `--provenance --access public`, scoped to the `npm` GitHub Environment (restricted to `main`). Configure `neon-solutions` / `message-layer` / workflow `release.yml` / environment `npm` under **Trusted Publisher** at `https://www.npmjs.com/package/message-layer/access`.
 - **Manual re-run:** Trigger `Release` via `workflow_dispatch` on `main` if a publish failed due to a transient registry outage or before Trusted Publishing was configured.
 
 ## Repository layout
