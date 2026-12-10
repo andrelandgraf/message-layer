@@ -68,7 +68,7 @@ export type ValidatedUnreadSummaryOptions = ValidatedMessageQueryFilter & {
 };
 
 const ISO_TIMESTAMP_PATTERN =
-  /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})T(?<hour>\d{2}):(?<minute>\d{2}):(?<second>\d{2})(?:\.\d{1,9})?(?:Z|[+-](?<tzHour>\d{2}):(?<tzMinute>\d{2}))$/u;
+  /^(?<year>\d{4})-(?<month>\d{2})-(?<day>\d{2})T(?<hour>\d{2}):\d{2}:\d{2}(?:\.\d{1,9})?(?:Z|[+-]\d{2}:\d{2})$/u;
 
 const isValidIsoCalendarTimestamp = (value: string): boolean => {
   const groups = ISO_TIMESTAMP_PATTERN.exec(value)?.groups;
@@ -85,14 +85,8 @@ const isValidIsoCalendarTimestamp = (value: string): boolean => {
     return false;
   }
 
-  if (
-    groups.tzHour !== undefined &&
-    (Number(groups.tzHour) > 23 || Number(groups.tzMinute) > 59)
-  ) {
-    return false;
-  }
-
-  const calendarCheck = new Date(Date.UTC(year, month - 1, day));
+  const calendarCheck = new Date(0);
+  calendarCheck.setUTCFullYear(year, month - 1, day);
 
   return (
     calendarCheck.getUTCFullYear() === year &&

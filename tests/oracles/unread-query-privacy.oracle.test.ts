@@ -659,6 +659,13 @@ describe("cross-stream message query & unread summary oracles", () => {
       await expect(
         service.queryMessages(pAlice, { since: "2026-06-01T12:00:00+25:00" }),
       ).rejects.toBeInstanceOf(ValidationError);
+
+      // Years 0000-0099 (such as Go's zero time.Time) remain valid ISO-8601 timestamps
+      const zeroTimePage = await service.queryMessages(pAlice, {
+        streamIds: [chA],
+        since: "0001-01-01T00:00:00Z",
+      });
+      expect(zeroTimePage.messages.length).toBeGreaterThan(0);
       await expect(service.queryMessages(pAlice, { channelId: "   " })).rejects.toBeInstanceOf(
         ValidationError,
       );
