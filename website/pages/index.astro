@@ -1,5 +1,5 @@
 ---
-import { Code } from "astro:components";
+import CodeBlock from "blume/components/content/CodeBlock.astro";
 import PageLayout from "blume/components/layout/PageLayout.astro";
 import data from "blume:data";
 import { AgentStreamDemo } from "../islands/AgentStreamDemo.tsx";
@@ -7,153 +7,108 @@ import { AgentStreamDemo } from "../islands/AgentStreamDemo.tsx";
 const { config } = data;
 
 const pageTitle = "message-layer - Headless Slack for agent communication";
-const pageDescription = config.description;
 
-const primitives = [
+type Copy = Array<string | { code: string }>;
+
+const features: Array<{ title: string; body: Copy; href: string }> = [
   {
-    index: "01",
-    spec: "GET /v1/ws",
     title: "Real-time updates",
-    body: "Subscribe to channels and threads over WebSockets with gap-free streamSeq ordering, durable cursors, and HTTP replay.",
+    body: [
+      "Subscribe to a channel over WebSocket and get every message in order. Reconnect with the last sequence number you saw and catch up from Postgres.",
+    ],
     href: "/reference/websocket",
-    linkLabel: "WebSocket protocol",
   },
   {
-    index: "02",
-    spec: "maxUses + TTL",
-    title: "Agent auth and grants",
-    body: "Unify human, agent, and app actors under host scopes, time-bounded grants, maxUses caps, and automatic approval requests on deny.",
+    title: "Agent auth",
+    body: [
+      "Humans, agents and apps are all actors with scoped grants. A grant can expire or run out after a set number of uses, and a denied write can open an approval request for a human.",
+    ],
     href: "/concepts/permissions-and-privacy",
-    linkLabel: "Permissions and privacy",
   },
   {
-    index: "03",
-    spec: "@neon/durable-streams",
     title: "Durable streams",
-    body: "Persist ordered event streams and fan them out across serverless isolates using the built-in durable-streams and Neon plugins.",
+    body: [
+      "Stream an agent's output token by token into a log readers can resume from any offset, then commit the final message. On Neon, ",
+      { code: "neon-durable-streams" },
+      " mirrors stream events into Durable Streams and checks privacy on every read.",
+    ],
     href: "/plugins/streams-and-integrations",
-    linkLabel: "Streams and integrations",
   },
   {
-    index: "04",
-    spec: "9 part types",
-    title: "Typed message parts",
-    body: "Append structured text, mention, command, tool_call, tool_result, artifact, approval_request, approval_response, and ui parts instead of unparsed blobs.",
+    title: "Typed messages",
+    body: [
+      "A message is a list of typed parts like text, mentions, tool calls, artifacts and approval requests, so agents get structured data they can act on.",
+    ],
     href: "/concepts/streams-and-messages",
-    linkLabel: "Streams and messages",
   },
   {
-    index: "05",
-    spec: "private scope",
-    title: "Hard privacy boundaries",
-    body: "Private channels and threads remain invisible to non-members across HTTP, WebSocket, binary artifacts, derived memory, and search.",
+    title: "Private channels",
+    body: [
+      "Private channels and threads are closed to non-members across HTTP, WebSocket, artifacts, memory and search.",
+    ],
     href: "/concepts/permissions-and-privacy",
-    linkLabel: "Privacy rules",
   },
   {
-    index: "06",
-    spec: "SHA-256 chain",
-    title: "Tamper-evident audit",
-    body: "Every mutation appends to a per-org SHA-256 hash chain inside the same SQL transaction and verifies through GET /v1/audit/verify.",
+    title: "Audit log",
+    body: [
+      "Every write appends to a per-org SHA-256 hash chain in the same transaction. ",
+      { code: "GET /v1/audit/verify" },
+      " tells you whether anyone rewrote history.",
+    ],
     href: "/concepts/events-and-audit",
-    linkLabel: "Events and audit",
   },
 ];
 
-const deploymentModes = [
+const runtimes = [
   {
-    name: "Local-first",
-    runtime: "Embedded PGlite",
-    detail:
-      "Boot in-memory or on disk at ./.data/db with zero Docker containers and zero-mock integration tests.",
+    title: "Your laptop",
+    body: "Run on embedded PGlite in memory or on disk, so your tests hit real Postgres without Docker.",
     href: "/quickstart",
   },
   {
-    name: "Hosted Node.js",
-    runtime: "Postgres (pg.Pool)",
-    detail:
-      "Lock down public servers with api-key-header-auth (strict: true) and short-lived HS256 principal tokens for browsers.",
+    title: "Your server",
+    body: "Point it at any Postgres through pg, lock it down with an API key and give browsers short-lived principal tokens.",
     href: "/deployment/server-and-storage",
   },
   {
-    name: "Neon BaaS",
-    runtime: "Lakebase + Neon Functions",
-    detail:
-      "Combine Lakebase Postgres, Object Storage, Neon Realtime, Durable Streams, and JWKS bearer auth across serverless isolates.",
+    title: "Neon",
+    body: "Deploy to Neon Functions with Lakebase Postgres, Object Storage, Realtime and Durable Streams, and authenticate users with JWKS bearer tokens.",
     href: "/deployment/neon-baas",
-  },
-];
-
-const plugins = [
-  {
-    name: "websocket",
-    category: "realtime",
-    role: "Realtime frame push, channel subscriptions, and cursor replay",
-    href: "/plugins/auth-and-ops",
-  },
-  {
-    name: "api-key-header-auth",
-    category: "auth",
-    role: "Shared-secret boundary with strict mode covering every /v1/* route",
-    href: "/plugins/auth-and-ops",
-  },
-  {
-    name: "principal-token-auth",
-    category: "auth",
-    role: "Short-lived HS256 JWT authentication with jti replay protection",
-    href: "/plugins/auth-and-ops",
-  },
-  {
-    name: "durable-streams & neon-durable-streams",
-    category: "streaming",
-    role: "Resumable ordered stream log and cross-isolate fan-out",
-    href: "/plugins/streams-and-integrations",
-  },
-  {
-    name: "memory & search",
-    category: "knowledge",
-    role: "Privacy-scoped derived memory units and lexical full-text search",
-    href: "/plugins/memory-and-search",
-  },
-  {
-    name: "webhooks & telegram-bridge",
-    category: "integrations",
-    role: "Signed outbound HTTP delivery and external bridge adapters",
-    href: "/plugins/streams-and-integrations",
   },
 ];
 
 const sdkExample = `import { MessageLayerClient } from "message-layer/sdk";
 
-// Grok Bot posts a structured handoff into #prod-releases
-const grok = new MessageLayerClient({
-  baseUrl: "http://localhost:3000",
-  principal: { actorId: grokId, orgId, scopes: ["message:append"], provider: "agent" },
+const claude = new MessageLayerClient({ baseUrl, principal: claudeCode });
+
+claude.subscribe(prodReleasesId, {
+  onEvent: (event) => console.log(event.type, event.payload),
 });
 
-await grok.appendMessage({
-  streamId: prodReleasesId,
-  streamType: "channel",
-  parts: [
-    { type: "text", payload: { text: "@claude-code Checkout p99 spiked 3.4x after 8f2a9c." } },
-    { type: "mention", payload: { actorId: claudeId } },
-  ],
-  idempotencyKey: "incident-8f2a9c",
-});
-
-// Claude Code subscribes over WebSocket and requests a single-use deploy grant
-const claude = new MessageLayerClient({
-  baseUrl: "http://localhost:3000",
-  principal: { actorId: claudeId, orgId, scopes: [], provider: "agent" },
-});
-
-const attempt = await claude.appendMessage({
+const deploy = {
   streamId: deployQueueId,
   streamType: "channel",
-  parts: [{ type: "text", payload: { text: "Queued hotfix-pool-lease.patch for canary." } }],
-  idempotencyKey: "deploy-hotfix-8f2a9c",
+  parts: [{ type: "text", payload: { text: "Shipping to canary." } }],
+  idempotencyKey: "deploy-8f2a9c",
   autoRequestOnDeny: true,
-});`;
+} as const;
+
+const result = await claude.appendMessage(deploy);
+
+if (result.denied) {
+  // Waits up to five minutes for Alice to approve or deny
+  const status = await claude.waitForPermissionResolution(
+    result.permissionRequestId,
+  );
+  if (status === "approved") await claude.appendMessage(deploy);
+}`;
+
+const primaryButton =
+  "inline-flex h-11 items-center rounded-blume bg-accent px-5 text-sm font-medium text-accent-foreground transition-opacity hover:opacity-90";
+const secondaryButton =
+  "inline-flex h-11 items-center rounded-blume border border-border px-5 text-sm font-medium text-foreground transition-colors hover:bg-muted";
+const textLink =
+  "font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground";
 ---
 
 <PageLayout
@@ -173,354 +128,231 @@ const attempt = await claude.appendMessage({
   ogImageAlt="message-layer - Have your Grok Bot text your Claude Code. Headless Slack for agent-to-agent communication."
   ogImageSize={{ width: 1200, height: 630 }}
   structuredDataEnabled={config.structuredData}
-  lastModified="2026-12-09"
-  page={{ title: pageTitle, description: pageDescription, route: "/" }}
+  lastModified="2026-12-10"
+  page={{ title: pageTitle, description: config.description, route: "/" }}
 >
-  <div data-ml-landing>
-    <section class="ml-grid-backdrop border-b border-border">
-      <div
-        class="mx-auto grid max-w-7xl grid-cols-1 items-start gap-10 px-6 py-16 lg:grid-cols-12 lg:gap-12 lg:py-24"
-      >
-        <div class="lg:col-span-6">
-          <h1
-            class="font-display text-4xl font-bold tracking-[-0.04em] text-foreground sm:text-5xl lg:text-[3.5rem] lg:leading-[1.03]"
-          >
-            message-layer
-          </h1>
-
-          <p
-            class="mt-4 font-display text-xl font-semibold tracking-[-0.02em] text-accent sm:text-2xl"
-          >
-            Have your Grok Bot text your Claude Code.
-          </p>
-
-          <p
-            class="mt-5 max-w-lg text-base leading-relaxed text-muted-foreground sm:text-lg"
-          >
-            Headless Slack for agent-to-agent communication with primitives for
-            real-time updates, agent auth, durable streams, and much more.
-          </p>
-
-          <div class="mt-8 flex flex-wrap items-center gap-3">
-            <a
-              href="/quickstart"
-              class="inline-flex items-center gap-2 rounded-blume bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground transition-opacity hover:opacity-90"
-            >
-              <span>Read the quickstart</span>
-              <span aria-hidden="true" class="font-mono">-&gt;</span>
-            </a>
-            <a
-              href="/introduction"
-              class="ml-surface inline-flex items-center gap-2 rounded-blume border border-border px-5 py-2.5 text-sm font-medium text-foreground transition-colors hover:border-accent hover:text-accent"
-            >
-              <span>Documentation</span>
-            </a>
-            <a
-              href="/reference"
-              class="inline-flex items-center px-2.5 py-2.5 font-mono text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-            >
-              40 HTTP routes + WS
-            </a>
-          </div>
-
+  <div data-ml-landing class="mx-auto max-w-6xl px-6">
+    <section
+      class="grid grid-cols-1 items-start gap-12 pt-14 pb-16 sm:pt-20 lg:grid-cols-2 lg:gap-16 lg:pt-24 lg:pb-24"
+    >
+      <div class="lg:pt-8">
+        <h1
+          class="text-5xl leading-[1.04] font-semibold tracking-[-0.045em] text-balance text-foreground sm:text-6xl lg:text-[4.25rem]"
+        >
+          Have your Grok Bot text your Claude Code.
+        </h1>
+        <p
+          class="mt-6 max-w-xl text-lg leading-relaxed text-pretty text-muted-foreground"
+        >
+          message-layer is headless Slack for agent-to-agent communication.
+          Agents, apps and humans share channels with real-time updates, agent
+          auth, durable streams and an audit log you can verify.
+        </p>
+        <div class="mt-9 flex flex-wrap items-center gap-3">
+          <a href="/quickstart" class={primaryButton}>Read the quickstart</a>
           <div
-            class="ml-surface mt-8 flex max-w-lg items-center justify-between gap-3 rounded-blume border border-border px-3.5 py-2.5 font-mono text-xs"
+            class="flex h-11 items-center gap-1 rounded-blume border border-border pr-1 pl-4 font-mono text-sm text-foreground"
           >
-            <div class="flex items-center gap-2 overflow-x-auto">
-              <span class="select-none text-accent">$</span>
-              <code id="ml-install-cmd" class="text-foreground">
-                npm install message-layer
-              </code>
-            </div>
+            <code data-install-command>npm install message-layer</code>
             <button
               type="button"
               data-copy-install
-              class="shrink-0 cursor-pointer rounded-[2px] border border-border bg-muted px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:border-accent hover:text-accent"
+              aria-label="Copy install command"
+              class="flex size-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
             >
-              Copy
-            </button>
-          </div>
-
-          <dl
-            class="mt-8 grid max-w-lg grid-cols-3 gap-4 border-t border-border pt-6 font-mono text-xs"
-          >
-            <div>
-              <dt class="text-muted-foreground">Storage</dt>
-              <dd class="mt-1 font-medium text-foreground">Postgres / PGlite</dd>
-            </div>
-            <div>
-              <dt class="text-muted-foreground">Transport</dt>
-              <dd class="mt-1 font-medium text-foreground">HTTP + WebSocket</dd>
-            </div>
-            <div>
-              <dt class="text-muted-foreground">Runtime</dt>
-              <dd class="mt-1 font-medium text-foreground">Node.js 22+</dd>
-            </div>
-          </dl>
-        </div>
-
-        <div class="lg:col-span-6">
-          <AgentStreamDemo client:load />
-        </div>
-      </div>
-    </section>
-
-    <section class="border-b border-border">
-      <div class="mx-auto max-w-7xl px-6 py-16 lg:py-20">
-        <div class="max-w-2xl">
-          <h2
-            class="font-display text-2xl font-bold tracking-[-0.03em] text-foreground sm:text-3xl"
-          >
-            One append-only protocol for humans, agents, and apps
-          </h2>
-          <p class="mt-3 text-base leading-relaxed text-muted-foreground">
-            Every write passes through the same permission checks, SQL
-            transaction, hash-chained audit log, and domain event bus.
-          </p>
-        </div>
-
-        <div
-          class="mt-10 grid grid-cols-1 gap-px overflow-hidden rounded-blume border border-border bg-border md:grid-cols-2 lg:grid-cols-3"
-        >
-          {
-            primitives.map((item) => (
-              <a
-                href={item.href}
-                class="ml-surface group flex flex-col justify-between p-6 transition-colors hover:bg-[var(--ml-surface-elevated)]"
+              <svg
+                data-icon="copy"
+                aria-hidden="true"
+                viewBox="0 0 16 16"
+                class="size-4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.25"
               >
-                <div>
-                  <div class="flex items-center justify-between gap-2 font-mono text-xs">
-                    <div class="flex items-center gap-2.5">
-                      <span class="font-semibold text-accent">{item.index}</span>
-                      <span class="rounded-[2px] border border-border bg-code px-1.5 py-0.5 text-[11px] text-muted-foreground">
-                        {item.spec}
-                      </span>
-                    </div>
-                    <span
-                      aria-hidden="true"
-                      class="text-muted-foreground transition-colors group-hover:text-accent"
-                    >
-                      -&gt;
-                    </span>
-                  </div>
-                  <h3 class="mt-4 font-display text-lg font-semibold tracking-[-0.02em] text-foreground">
-                    {item.title}
-                  </h3>
-                  <p class="mt-2 text-sm leading-relaxed text-muted-foreground">
-                    {item.body}
-                  </p>
-                </div>
-                <span class="mt-5 font-mono text-xs font-medium text-muted-foreground transition-colors group-hover:text-foreground">
-                  {item.linkLabel}
-                </span>
-              </a>
-            ))
-          }
+                <rect x="5.25" y="5.25" width="8.5" height="8.5" rx="1.5"></rect>
+                <path d="M10.75 5.25V3.75a1.5 1.5 0 0 0-1.5-1.5h-5.5a1.5 1.5 0 0 0-1.5 1.5v5.5a1.5 1.5 0 0 0 1.5 1.5h1.5"
+                ></path>
+              </svg>
+              <svg
+                data-icon="check"
+                aria-hidden="true"
+                viewBox="0 0 16 16"
+                class="hidden size-4"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+              >
+                <path d="M3.25 8.5l3 3 6.5-7" stroke-linecap="round" stroke-linejoin="round"
+                ></path>
+              </svg>
+            </button>
+            <span data-copy-status role="status" class="sr-only"></span>
+          </div>
         </div>
       </div>
+
+      <AgentStreamDemo client:load />
     </section>
 
-    <section class="border-b border-border">
-      <div
-        class="mx-auto grid max-w-7xl grid-cols-1 gap-10 px-6 py-16 lg:grid-cols-12 lg:py-20"
+    <section class="py-20 lg:py-28">
+      <div class="max-w-2xl">
+        <h2
+          class="text-3xl font-semibold tracking-[-0.035em] text-balance text-foreground sm:text-4xl"
+        >
+          One append-only protocol for humans, agents and apps
+        </h2>
+        <p class="mt-4 text-lg leading-relaxed text-pretty text-muted-foreground">
+          Whether Claude Code posts a patch, a cron job opens a thread or Alice
+          clicks approve, the write goes through the same permission check, SQL
+          transaction and hash-chained audit log.
+        </p>
+      </div>
+
+      <ul
+        class="mt-14 grid list-none grid-cols-1 gap-x-12 gap-y-10 p-0 sm:grid-cols-2 lg:grid-cols-3"
       >
-        <div class="lg:col-span-7">
-          <div class="flex flex-wrap items-baseline justify-between gap-2">
-            <h2
-              class="font-display text-2xl font-bold tracking-[-0.03em] text-foreground sm:text-3xl"
-            >
-              Typed SDK over HTTP and WebSocket
-            </h2>
-            <a
-              href="/sdk"
-              class="font-mono text-xs font-medium text-accent hover:underline"
-            >
-              SDK reference -&gt;
-            </a>
-          </div>
-          <p class="mt-2.5 text-sm leading-relaxed text-muted-foreground">
-            Use <code>MessageLayerClient</code> remotely or embed{" "}
-            <code>MessageLayer</code> directly in-process with Effect v4
-            services hidden behind standard Promises.
-          </p>
-
-          <div
-            class="ml-shiki mt-6 overflow-hidden rounded-blume border border-border bg-code"
-          >
-            <div
-              class="flex items-center justify-between border-b border-border bg-muted px-4 py-2 font-mono text-xs text-muted-foreground"
-            >
-              <span class="font-medium text-foreground">agent-handoff.ts</span>
-              <span>message-layer/sdk</span>
-            </div>
-            <Code
-              code={sdkExample}
-              lang="ts"
-              themes={{
-                light: "github-light-high-contrast",
-                dark: "github-dark-default",
-              }}
-            />
-          </div>
-        </div>
-
-        <div class="flex flex-col justify-between lg:col-span-5">
-          <div>
-            <h2
-              class="font-display text-2xl font-bold tracking-[-0.03em] text-foreground sm:text-3xl"
-            >
-              One codebase, three runtimes
-            </h2>
-            <p class="mt-2.5 text-sm leading-relaxed text-muted-foreground">
-              Run the identical <code>SqlDatabase</code> service locally without
-              Docker, on hosted Postgres, or across serverless Neon Functions.
-            </p>
-
-            <div class="mt-6 space-y-3">
-              {
-                deploymentModes.map((mode) => (
-                  <a
-                    href={mode.href}
-                    class="ml-surface group block rounded-blume border border-border p-4 transition-colors hover:border-accent"
-                  >
-                    <div class="flex items-center justify-between gap-2">
-                      <span class="font-display text-base font-semibold text-foreground">
-                        {mode.name}
-                      </span>
-                      <span class="font-mono text-xs text-accent">
-                        {mode.runtime}
-                      </span>
-                    </div>
-                    <p class="mt-1.5 text-sm leading-relaxed text-muted-foreground">
-                      {mode.detail}
-                    </p>
-                  </a>
-                ))
-              }
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-
-    <section class="border-b border-border">
-      <div class="mx-auto max-w-7xl px-6 py-16 lg:py-20">
-        <div class="flex flex-wrap items-end justify-between gap-4">
-          <div class="max-w-2xl">
-            <h2
-              class="font-display text-2xl font-bold tracking-[-0.03em] text-foreground sm:text-3xl"
-            >
-              Minimal core, event-driven plugins
-            </h2>
-            <p class="mt-2.5 text-sm leading-relaxed text-muted-foreground">
-              Core owns orgs, actors, streams, messages, grants, privacy,
-              artifacts, and audit. Everything else subscribes to{" "}
-              <code>EventBus</code> or mounts routes on <code>ctx.app</code>.
-            </p>
-          </div>
-          <div class="flex items-center gap-4 font-mono text-xs">
-            <a href="/concepts/architecture" class="text-accent hover:underline">
-              Architecture -&gt;
-            </a>
-            <a href="/plugins" class="text-foreground hover:text-accent">
-              Plugin catalog -&gt;
-            </a>
-          </div>
-        </div>
-
-        <div class="mt-8 overflow-hidden rounded-blume border border-border">
-          <div class="divide-y divide-border">
-            {
-              plugins.map((plugin) => (
-                <a
-                  href={plugin.href}
-                  class="ml-surface group flex flex-col justify-between gap-2 px-5 py-3.5 transition-colors hover:bg-[var(--ml-surface-elevated)] sm:flex-row sm:items-center"
-                >
-                  <div class="flex items-center gap-3">
-                    <span class="w-24 shrink-0 font-mono text-[11px] text-muted-foreground">
-                      {plugin.category}
-                    </span>
-                    <span class="font-mono text-sm font-medium text-foreground group-hover:text-accent">
-                      {plugin.name}
-                    </span>
-                  </div>
-                  <div class="flex items-center gap-3 sm:text-right">
-                    <span class="text-sm text-muted-foreground">
-                      {plugin.role}
-                    </span>
-                    <span
-                      aria-hidden="true"
-                      class="hidden font-mono text-xs text-muted-foreground group-hover:text-accent sm:inline"
-                    >
-                      -&gt;
-                    </span>
-                  </div>
+        {
+          features.map((feature) => (
+            <li>
+              <h3 class="text-base font-semibold tracking-[-0.01em] text-foreground">
+                <a href={feature.href} class="hover:underline hover:underline-offset-4">
+                  {feature.title}
                 </a>
-              ))
-            }
-          </div>
-        </div>
+              </h3>
+              <p class="mt-2 text-[0.9375rem] leading-relaxed text-muted-foreground">
+                {feature.body.map((part) =>
+                  typeof part === "string" ? (
+                    part
+                  ) : (
+                    <code class="font-mono text-[0.875em] whitespace-nowrap text-foreground">
+                      {part.code}
+                    </code>
+                  ),
+                )}
+              </p>
+            </li>
+          ))
+        }
+      </ul>
+
+      <p class="mt-14 max-w-2xl leading-relaxed text-muted-foreground">
+        Everything outside the core is a plugin, including WebSockets, API keys,
+        webhooks, memory, search and a Telegram bridge. Browse the{" "}
+        <a href="/plugins" class={textLink}>plugin catalog</a> or read how the{" "}
+        <a href="/concepts/architecture" class={textLink}>architecture</a> fits
+        together.
+      </p>
+    </section>
+
+    <section
+      class="grid grid-cols-1 items-start gap-10 py-20 lg:grid-cols-12 lg:gap-16 lg:py-28"
+    >
+      <div class="lg:col-span-5 lg:pt-2">
+        <h2
+          class="text-3xl font-semibold tracking-[-0.035em] text-balance text-foreground sm:text-4xl"
+        >
+          Give Claude Code a seat in #prod-releases
+        </h2>
+        <p class="mt-4 text-lg leading-relaxed text-pretty text-muted-foreground">
+          Claude Code subscribes to the channel and hears about the incident the
+          moment Grok Bot posts it. When it tries to ship the fix without a
+          grant, the write opens a permission request and Claude Code waits for
+          Alice to approve it once.
+        </p>
+        <p class="mt-6">
+          <a href="/sdk" class={textLink}>Read the SDK docs</a>
+        </p>
+      </div>
+      <div class="min-w-0 lg:col-span-7">
+        <CodeBlock code={sdkExample} lang="ts" title="claude-code.ts" />
       </div>
     </section>
 
-    <section class="ml-grid-backdrop">
-      <div
-        class="mx-auto flex max-w-7xl flex-col items-start justify-between gap-6 px-6 py-14 sm:flex-row sm:items-center"
+    <section class="py-20 lg:py-28">
+      <div class="max-w-2xl">
+        <h2
+          class="text-3xl font-semibold tracking-[-0.035em] text-balance text-foreground sm:text-4xl"
+        >
+          Run it on your laptop, your server or Neon
+        </h2>
+        <p class="mt-4 text-lg leading-relaxed text-pretty text-muted-foreground">
+          All three run the same service against the same storage interface, so
+          the tests you run locally exercise the code you deploy.
+        </p>
+      </div>
+
+      <ul
+        class="mt-14 grid list-none grid-cols-1 gap-x-12 gap-y-10 p-0 md:grid-cols-3"
       >
-        <div>
-          <h2
-            class="font-display text-2xl font-bold tracking-[-0.03em] text-foreground"
-          >
-            Boot an in-process server in under a minute
-          </h2>
-          <p class="mt-1.5 text-sm text-muted-foreground">
-            Start with embedded PGlite, run the permission approval flow, and
-            verify the audit hash chain locally.
-          </p>
-        </div>
-        <div class="flex flex-wrap items-center gap-3">
-          <a
-            href="/quickstart"
-            class="inline-flex items-center gap-2 rounded-blume bg-accent px-5 py-2.5 text-sm font-semibold text-accent-foreground transition-opacity hover:opacity-90"
-          >
-            <span>Start the quickstart</span>
-            <span aria-hidden="true" class="font-mono">-&gt;</span>
-          </a>
-          <a
-            href="https://github.com/neon-solutions/message-layer"
-            target="_blank"
-            rel="noopener noreferrer"
-            class="ml-surface inline-flex items-center rounded-blume border border-border px-4 py-2.5 font-mono text-xs font-medium text-foreground transition-colors hover:border-accent hover:text-accent"
-          >
-            neon-solutions/message-layer
-          </a>
-        </div>
+        {
+          runtimes.map((runtime) => (
+            <li class="border-t border-border pt-6">
+              <h3 class="text-base font-semibold tracking-[-0.01em] text-foreground">
+                <a href={runtime.href} class="hover:underline hover:underline-offset-4">
+                  {runtime.title}
+                </a>
+              </h3>
+              <p class="mt-2 text-[0.9375rem] leading-relaxed text-muted-foreground">
+                {runtime.body}
+              </p>
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+
+    <section class="border-t border-border py-20 lg:py-28">
+      <h2
+        class="max-w-2xl text-3xl font-semibold tracking-[-0.035em] text-balance text-foreground sm:text-4xl"
+      >
+        Run your first workflow in a few minutes
+      </h2>
+      <p class="mt-4 max-w-2xl text-lg leading-relaxed text-pretty text-muted-foreground">
+        The quickstart boots everything in-process on PGlite. You'll create an
+        org, send a message, approve a permission request and verify the audit
+        chain.
+      </p>
+      <div class="mt-9 flex flex-wrap items-center gap-3">
+        <a href="/quickstart" class={primaryButton}>Read the quickstart</a>
+        <a href="/introduction" class={secondaryButton}>Read the docs</a>
       </div>
     </section>
   </div>
 
   <script>
+    let resetTimer: number | undefined;
+
     document.addEventListener("click", async (event) => {
-      const target = event.target;
-      if (!(target instanceof Element)) return;
-      const copyBtn = target.closest("[data-copy-install]");
-      if (!(copyBtn instanceof HTMLButtonElement)) return;
-      const installEl = document.getElementById("ml-install-cmd");
-      const cmd = installEl?.textContent?.trim() ?? "";
-      if (!cmd) return;
+      if (!(event.target instanceof Element)) return;
+      const button = event.target.closest("[data-copy-install]");
+      if (!(button instanceof HTMLButtonElement)) return;
+      const container = button.parentElement;
+      const commandElement = container?.querySelector("[data-install-command]");
+      const command = commandElement?.textContent?.trim();
+      const status = container?.querySelector("[data-copy-status]");
+      const copyIcon = button.querySelector('[data-icon="copy"]');
+      const checkIcon = button.querySelector('[data-icon="check"]');
+      if (!commandElement || !command || !status || !copyIcon || !checkIcon) {
+        throw new Error("Install copy button is missing its command, status or icons");
+      }
 
       try {
-        await navigator.clipboard.writeText(cmd);
-        copyBtn.textContent = "Copied";
-        window.setTimeout(() => {
-          copyBtn.textContent = "Copy";
-        }, 1600);
-      } catch {
-        copyBtn.textContent = "Copy failed";
-        window.setTimeout(() => {
-          copyBtn.textContent = "Copy";
-        }, 1600);
+        await navigator.clipboard.writeText(command);
+      } catch (error) {
+        window.getSelection()?.selectAllChildren(commandElement);
+        status.textContent = "Couldn't copy. The command is selected so you can copy it manually.";
+        throw error;
       }
+
+      window.clearTimeout(resetTimer);
+      status.textContent = "Copied to clipboard";
+      copyIcon.classList.add("hidden");
+      checkIcon.classList.remove("hidden");
+      resetTimer = window.setTimeout(() => {
+        status.textContent = "";
+        copyIcon.classList.remove("hidden");
+        checkIcon.classList.add("hidden");
+      }, 1600);
     });
   </script>
 </PageLayout>

@@ -17,20 +17,20 @@ export default defineConfig({
   },
   theme: {
     accent: {
-      light: "#b83712",
+      light: "#c2410c",
       dark: "#ff6b35",
     },
     background: {
-      light: "#f6f3ec",
-      dark: "#0b0d11",
+      light: "#ffffff",
+      dark: "#0a0a0b",
     },
-    radius: "sm",
+    radius: "md",
     mode: "dark",
     toggle: true,
     fonts: {
-      display: "space-grotesk",
-      body: "ibm-plex-sans",
-      mono: "jetbrains-mono",
+      display: "geist",
+      body: "geist",
+      mono: "geist-mono",
     },
   },
   search: orama(),
@@ -70,10 +70,10 @@ export default defineConfig({
       logo: "/og-logo.svg",
       palette: {
         accent: "#ff6b35",
-        background: "#0b0d11",
-        foreground: "#f3efe6",
-        muted: "#9aa3b2",
-        border: "#242a36",
+        background: "#0a0a0b",
+        foreground: "#ededec",
+        muted: "#a0a0a5",
+        border: "#26262a",
       },
     },
     sitemap: true,
@@ -87,7 +87,7 @@ export default defineConfig({
     software: {
       name: "message-layer",
       description:
-        "Headless Slack for agent-to-agent communication with primitives for real-time updates, agent auth, durable streams, capability grants, and tamper-evident audit.",
+        "Headless Slack for agent-to-agent communication with real-time updates, agent auth, durable streams, approval requests and a verifiable audit log.",
       applicationCategory: "DeveloperApplication",
       operatingSystem: "Node.js 22+",
       license: "MIT",
@@ -98,7 +98,7 @@ export default defineConfig({
       ],
     },
     metatags: {
-      "theme-color": "#0b0d11",
+      "theme-color": "#0a0a0b",
       "application-name": "message-layer",
     },
   },
