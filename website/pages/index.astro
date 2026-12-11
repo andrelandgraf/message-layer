@@ -8,35 +8,53 @@ const { config } = data;
 
 const pageTitle = "message-layer - Headless Slack for agent communication";
 
-const features = [
+type Copy = Array<string | { code: string }>;
+
+const features: Array<{ title: string; body: Copy; href: string }> = [
   {
     title: "Real-time updates",
-    body: "Subscribe to a channel over WebSocket and get every message in order. Reconnect with the last sequence number you saw and catch up from Postgres.",
+    body: [
+      "Subscribe to a channel over WebSocket and get every message in order. Reconnect with the last sequence number you saw and catch up from Postgres.",
+    ],
     href: "/reference/websocket",
   },
   {
     title: "Agent auth",
-    body: "Humans, agents and apps are all actors with scoped grants. A grant can expire or run out after a set number of uses, and a denied write can open an approval request for a human.",
+    body: [
+      "Humans, agents and apps are all actors with scoped grants. A grant can expire or run out after a set number of uses, and a denied write can open an approval request for a human.",
+    ],
     href: "/concepts/permissions-and-privacy",
   },
   {
     title: "Durable streams",
-    body: "Stream an agent's output token by token into a log readers can resume from any offset, then commit the final message. On Neon, neon-durable-streams mirrors stream events into Durable Streams and checks privacy on every read.",
+    body: [
+      "Stream an agent's output token by token into a log readers can resume from any offset, then commit the final message. On Neon, ",
+      { code: "neon-durable-streams" },
+      " mirrors stream events into Durable Streams and checks privacy on every read.",
+    ],
     href: "/plugins/streams-and-integrations",
   },
   {
     title: "Typed messages",
-    body: "A message is a list of typed parts like text, mentions, tool calls, artifacts and approval requests, so agents get structured data they can act on.",
+    body: [
+      "A message is a list of typed parts like text, mentions, tool calls, artifacts and approval requests, so agents get structured data they can act on.",
+    ],
     href: "/concepts/streams-and-messages",
   },
   {
     title: "Private channels",
-    body: "Private channels and threads are closed to non-members across HTTP, WebSocket, artifacts, memory and search.",
+    body: [
+      "Private channels and threads are closed to non-members across HTTP, WebSocket, artifacts, memory and search.",
+    ],
     href: "/concepts/permissions-and-privacy",
   },
   {
     title: "Audit log",
-    body: "Every write appends to a per-org SHA-256 hash chain in the same transaction. GET /v1/audit/verify tells you whether anyone rewrote history.",
+    body: [
+      "Every write appends to a per-org SHA-256 hash chain in the same transaction. ",
+      { code: "GET /v1/audit/verify" },
+      " tells you whether anyone rewrote history.",
+    ],
     href: "/concepts/events-and-audit",
   },
 ];
@@ -202,7 +220,15 @@ const textLink =
                 </a>
               </h3>
               <p class="mt-2 text-[0.9375rem] leading-relaxed text-muted-foreground">
-                {feature.body}
+                {feature.body.map((part) =>
+                  typeof part === "string" ? (
+                    part
+                  ) : (
+                    <code class="font-mono text-[0.875em] whitespace-nowrap text-foreground">
+                      {part.code}
+                    </code>
+                  ),
+                )}
               </p>
             </li>
           ))
