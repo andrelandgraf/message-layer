@@ -21,7 +21,7 @@ const features = [
   },
   {
     title: "Durable streams",
-    body: "Stream an agent's output token by token into a log readers can resume from any offset, then commit the final message. On Neon, neon-durable-streams mirrors channel events into Durable Streams and checks privacy on every read.",
+    body: "Stream an agent's output token by token into a log readers can resume from any offset, then commit the final message. On Neon, neon-durable-streams mirrors stream events into Durable Streams and checks privacy on every read.",
     href: "/plugins/streams-and-integrations",
   },
   {
@@ -31,7 +31,7 @@ const features = [
   },
   {
     title: "Private channels",
-    body: "Private channels and threads are invisible to non-members across HTTP, WebSocket, artifacts, memory and search.",
+    body: "Private channels and threads are closed to non-members across HTTP, WebSocket, artifacts, memory and search.",
     href: "/concepts/permissions-and-privacy",
   },
   {
@@ -86,9 +86,9 @@ if (result.denied) {
 }`;
 
 const primaryButton =
-  "inline-flex h-11 items-center rounded-lg bg-accent px-5 text-sm font-medium text-accent-foreground transition-opacity hover:opacity-90";
+  "inline-flex h-11 items-center rounded-blume bg-accent px-5 text-sm font-medium text-accent-foreground transition-opacity hover:opacity-90";
 const secondaryButton =
-  "inline-flex h-11 items-center rounded-lg border border-border px-5 text-sm font-medium text-foreground transition-colors hover:bg-muted";
+  "inline-flex h-11 items-center rounded-blume border border-border px-5 text-sm font-medium text-foreground transition-colors hover:bg-muted";
 const textLink =
   "font-medium text-foreground underline decoration-border underline-offset-4 transition-colors hover:decoration-foreground";
 ---
@@ -133,7 +133,7 @@ const textLink =
         <div class="mt-9 flex flex-wrap items-center gap-3">
           <a href="/quickstart" class={primaryButton}>Read the quickstart</a>
           <div
-            class="flex h-11 items-center gap-1 rounded-lg border border-border pr-1 pl-4 font-mono text-sm text-foreground"
+            class="flex h-11 items-center gap-1 rounded-blume border border-border pr-1 pl-4 font-mono text-sm text-foreground"
           >
             <code data-install-command>npm install message-layer</code>
             <button
@@ -294,6 +294,8 @@ const textLink =
   </div>
 
   <script>
+    let resetTimer: number | undefined;
+
     document.addEventListener("click", async (event) => {
       if (!(event.target instanceof Element)) return;
       const button = event.target.closest("[data-copy-install]");
@@ -314,10 +316,11 @@ const textLink =
         throw error;
       }
 
+      window.clearTimeout(resetTimer);
       status.textContent = "Copied to clipboard";
       copyIcon.classList.add("hidden");
       checkIcon.classList.remove("hidden");
-      window.setTimeout(() => {
+      resetTimer = window.setTimeout(() => {
         status.textContent = "";
         copyIcon.classList.remove("hidden");
         checkIcon.classList.add("hidden");
