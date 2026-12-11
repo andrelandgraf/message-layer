@@ -327,18 +327,20 @@ const textLink =
       const button = event.target.closest("[data-copy-install]");
       if (!(button instanceof HTMLButtonElement)) return;
       const container = button.parentElement;
-      const command = container?.querySelector("[data-install-command]")?.textContent?.trim();
+      const commandElement = container?.querySelector("[data-install-command]");
+      const command = commandElement?.textContent?.trim();
       const status = container?.querySelector("[data-copy-status]");
       const copyIcon = button.querySelector('[data-icon="copy"]');
       const checkIcon = button.querySelector('[data-icon="check"]');
-      if (!command || !status || !copyIcon || !checkIcon) {
+      if (!commandElement || !command || !status || !copyIcon || !checkIcon) {
         throw new Error("Install copy button is missing its command, status or icons");
       }
 
       try {
         await navigator.clipboard.writeText(command);
       } catch (error) {
-        status.textContent = "Couldn't copy. Select the command and copy it manually.";
+        window.getSelection()?.selectAllChildren(commandElement);
+        status.textContent = "Couldn't copy. The command is selected so you can copy it manually.";
         throw error;
       }
 
