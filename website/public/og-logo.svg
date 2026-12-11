@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 216 32" width="216" height="32" fill="none">
-  <rect x="0" y="4" width="24" height="4.5" rx="1.25" fill="#ededec" opacity="0.32" />
-  <rect x="0" y="13.75" width="18" height="4.5" rx="1.25" fill="#ededec" opacity="0.68" />
-  <rect x="0" y="23.5" width="14" height="4.5" rx="1.25" fill="#ededec" />
+  <rect x="0" y="4" width="24" height="4.5" rx="1.25" fill="currentColor" opacity="0.32" />
+  <rect x="0" y="13.75" width="18" height="4.5" rx="1.25" fill="currentColor" opacity="0.68" />
+  <rect x="0" y="23.5" width="14" height="4.5" rx="1.25" fill="currentColor" />
   <rect x="17.5" y="23.5" width="6.5" height="4.5" rx="1.25" fill="#ff6b35" />
-  <text x="36" y="23" fill="#ededec" font-family="Geist, system-ui, -apple-system, sans-serif" font-size="21" font-weight="600" letter-spacing="-0.4">message-layer</text>
+  <text x="36" y="23" fill="currentColor" font-family="Geist, system-ui, -apple-system, sans-serif" font-size="21" font-weight="600" letter-spacing="-0.4">message-layer</text>
 </svg>
